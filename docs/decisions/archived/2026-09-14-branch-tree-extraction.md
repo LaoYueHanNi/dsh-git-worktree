@@ -1,6 +1,7 @@
 # DR: 分支树逻辑外置到 branch-tree.ts——组件不可渲染，纯逻辑必须出走才有覆盖
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

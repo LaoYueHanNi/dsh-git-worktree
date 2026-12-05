@@ -1,6 +1,7 @@
 # DR: 适配宿主 dsh 0.1.7-alpha.1（接入 volatile 配置范式 + 迁移 configForms 与 UI 图标 + 废除 installSection 与旧迁移）
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

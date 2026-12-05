@@ -16,7 +16,7 @@ Issue #7 希望从分支菜单直接将工作树分支推送到远程。现有�
 > [!NOTE]
 > 本决策中“网络 push 120 秒超时”“没有实时传输进度流，以‘正在推送’状态表达执行过程”两处已于 2026-10-16 由 [DR: 推送的悬浮进度](2026-10-16-push-floating-progress.md) 取代：`/push` 改为流式路由，传输期间有悬浮进度卡片与取消，约束改为 5 分钟无输出才终止（不带 `live` 的直接调用仍是 120 秒）。
 
-本记录取代[原领先落后标记](2026-08-30-ahead-behind-marks.md)中单色直箭头、隐藏 gone 状态的选择，并扩展[行级右键菜单](2026-09-13-branch-row-context-menu.md)的动作范围。
+本记录取代[原领先落后标记](../archived/2026-08-30-ahead-behind-marks.md)中单色直箭头、隐藏 gone 状态的选择，并扩展[行级右键菜单](2026-09-13-branch-row-context-menu.md)的动作范围。
 
 - `/status` 在既有 `for-each-ref` 中以 `%09` 分隔 upstream 名称，保留 `BranchEntry.upstream` 和 `upstreamGone`；原有 ahead/behind 算法保持。普通本地行、工作树行、linked worktree 的自身分支与主检出行均透传。没有新增菜单展开时的 Git 进程或网络访问。
 - `BranchMenu.renderArrows` 用同一 SVG 斜箭头表达入/出方向：领先为绿色 `↗ N`，落后为蓝色 `↙ N`，分叉同时显示；无 upstream 为绿色 `↗`、不带数字（仅当仓库存在远程时；纯本地仓库里每个分支都“未发布”，逐行标注只是噪音，故不显示）；已同步不显示；gone 显示黄色 `!` 与说明。11px 数字、等宽数字排版、名称优先的行尾布局、方向与 tooltip 辅助辨识继续保留。计数比较的是本地 remote-tracking refs，需 fetch 更新远端事实。

@@ -24,4 +24,4 @@ Status: implemented
 
 - 得：发布环境固定在 CI（Node 22 + 官方 registry），typecheck/test/构建全绿才发布；tag 与版本一致性由机器校验；provenance 提供可验证的构建来源；rc 版自动挂 `next`，`latest` 只收正式版。
 - 得（更新日志）：每个版本有一份面向用户的说明，同时出现在仓库 `CHANGELOG.md`、npm 包内与 GitHub Release；一处维护，发版时自动同步。
-- 代价：发版多"push tag"一步，每次升版须同时写 `CHANGELOG.md` 段落（漏写只会降级为自动生成说明，不会阻断发布）；tag 打错须删远端 tag 重打（一致性校验会先拦截错配）；`NPM_TOKEN` 是长期凭据，泄漏面在 GitHub Secret，生成与轮换由维护者自行负责，且 Secret 逐仓库单独配置。
+- 代价：发版多"push tag"一步，每次升版须同时写 `CHANGELOG.md` 段落（漏写只会降级为自动生成说明，不会阻断发布）；tag 打错须删远端 tag 重打（一致性校验会先拦截错配）。

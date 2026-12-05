@@ -13,7 +13,7 @@ Status: implemented
 - **BranchChip**：`worktreeMode` 状态、勾选按钮、分隔线、`WorktreeCheck` 勾形组件及其 CSS 全部删除。chip 回归单按钮（分支选择器）。
 - **BranchMenu**：`worktreeMode` prop 换成 `canWorktree`（owner 传 `session.blank && !inLinkedWorktree`）。分支行在六动词集内**追加**两个工作树动词，位置在新建并检出之后——「创建工作树」（非当前行；owner 的 `onWorktree` 直弹 reuse/新建/远程孪生确认，不走 `onSelect`——那条路是原地签出）与「新建分支并创建工作树」（含当前行——切出正是隔离动作）。已开始的会话两个动词都隐藏（目录已固定，隔离无从谈起），与「工作树」跳转分组（`canAdopt`）同一门控。
 - **onSelect 回归单一语义**：选分支 = 原地签出（免确认、keep-open），不再有模式位分流；工作树创建只从右键动词发起。会话启动时清弹窗的 effect 保留（右键切出确认仍可能在会话启动时悬空）。
-- 切出弹窗（手动输入新分支名，见 [切出弹窗的新分支名由用户手动输入](2026-09-14-cutout-branch-name-manual-input.md)）与 reuse/新建/远程孪生确认（`ConfirmState.worktree`）原样复用，只是入口从"勾选/选分支"统一为右键动词。
+- 切出弹窗（现已支持留空随机生成或手动输入新分支名，见 [接管官方新建工作树入口与留空随机分支](2026-11-26-session-worktree-mode-and-official-entry.md)）与 reuse/新建/远程孪生确认（`ConfirmState.worktree`）原样复用，只是入口从"勾选/选分支"统一为右键动词。
 
 ## Alternatives considered
 

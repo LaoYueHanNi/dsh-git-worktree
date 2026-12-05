@@ -1,6 +1,7 @@
 # DR: 工作树会话的菜单作用域三分（展示/提示/仅当前分支）
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

@@ -1,6 +1,7 @@
 # DR: 工作树菜单行补齐上游落后超前指示并在试行后评估保留
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

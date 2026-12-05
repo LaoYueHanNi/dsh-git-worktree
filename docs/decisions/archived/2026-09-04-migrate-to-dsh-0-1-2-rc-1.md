@@ -1,6 +1,7 @@
 # DR: 迁移宿主 dsh 0.1.2-rc.1（settings 服务方法化 + client 类型链 + uiWorkspace / $host）
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

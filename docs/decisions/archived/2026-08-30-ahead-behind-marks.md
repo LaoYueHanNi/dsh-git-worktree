@@ -1,6 +1,7 @@
 # DR: 本地分支行尾展示上游领先落后标记（↑N/↓N）
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

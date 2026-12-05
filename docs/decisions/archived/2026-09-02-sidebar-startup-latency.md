@@ -1,6 +1,7 @@
 # DR: 侧边栏分组座位的启动快路径与 facts 缓存
 
 Status: implemented
+Archived: 2026-12-05
 
 > [!NOTE]
 > 本文描述的启动快路径与 boot cache 随侧栏遮蔽一并移除，见 [DR: 适配宿主 dsh 0.1.6-alpha.2](./2026-09-19-migrate-to-dsh-0-1-6-alpha-2.md)。批量探测（单次 `rev-parse` 三合一）仍服务于 `/group` 与 `/worktrees-all` 路由。

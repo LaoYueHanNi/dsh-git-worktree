@@ -1,6 +1,7 @@
 # DR: 分支菜单支持键盘呼出上下文菜单与 Alt+Enter 快捷创建工作树
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

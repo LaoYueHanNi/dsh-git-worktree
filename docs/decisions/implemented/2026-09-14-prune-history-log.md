@@ -14,7 +14,7 @@ Status: implemented
 - **容量**： newest-first，最多 20 轮，超出截尾——日志是近期活动轨迹，不是档案。
 - **存储位置 = localStorage，刻意不进设置文档**：删除发生在本浏览器（ordering 依据的会话活动度也只在本浏览器可见），记录天然 per-browser；进设置文档则会被第二个浏览器同步到一份它没执行过的删除史。读写全 try/catch——隐私模式/配额下日志静默失效，清理本身不受影响（toast 已是第一反馈）。
 - **读取按条校验，不是按整体**：localStorage 是浏览器本地的公开键，里面躺的是外来负载（旧版本写的形状、别的东西占了同名键、用户手改），而卡片直接把 `run.removed.length` 读进 render——只验顶层是数组的话，一个 `[1, 2]` 就是整张设置卡片的 TypeError。读取逐条过结构守卫后 `filter`：坏记录只赔自己那一行，卡片照渲染。守卫只认卡片真正读的四个字段，元素形状仍然信任（再深一层的脏数据最多毁一行文本）。
-- **展示**：设置卡片 autoPrune 开关之下新增「清理记录」区（仅开关打开时渲染）：每轮一行相对时间 + "清理了 N 个：`repo/branch` · …"，skipped/failed 以次要色调附注；空日志显示占位。日志与它的时间基准都在**卡片展开时读一次**存进 state——在 render 体里直接 `readPruneHistory()` + `Date.now()` 会让每次无关重渲染都重新解析日志、并让相对时间在用户眼皮底下漂移。
+- **展示**：设置卡片 autoPrune 开关之下新增「清理记录」区（现只要存在历史记录即展示 `history.length > 0`，不限于开关开启态）：每轮一行相对时间 + "清理了 N 个：`repo/branch` · …"，skipped/failed 以次要色调附注；空日志显示占位。日志与它的时间基准都在**卡片展开时读一次**存进 state——在 render 体里直接 `readPruneHistory()` + `Date.now()` 会让每次无关重渲染都重新解析日志、并让相对时间在用户眼皮底下漂移。
 
 ## Alternatives considered
 

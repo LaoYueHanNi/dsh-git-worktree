@@ -1,6 +1,7 @@
 # DR: 删除工作树菜单在当前会话与单行 linked 上仍展示
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

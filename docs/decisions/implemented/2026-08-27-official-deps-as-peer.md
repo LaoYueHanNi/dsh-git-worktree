@@ -8,7 +8,7 @@ awesome-dsh-plugin 收录指南推荐：官方 `@deepseek-ai/*` 包用 `peerDepe
 
 ## Decision
 
-自 0.3.2 起，两个运行时 import 的官方包（`@deepseek-ai/dsh-settings`、`@deepseek-ai/schemastery`）移入 `peerDependencies`，`dependencies` 字段移除；dsh-settings 范围从 `^0.1.0-rc.7` 放宽为 `^0.1.0-rc.7 || ^0.1.1-rc.2`，兼容新旧宿主线（semver 预发布规则下 `^0.1.0-rc.7` 匹配不到宿主的 0.1.1-rc.2），做法与 dshmarket 一致。运行时解析依据（同作者插件 @laoyuehanni/dsh-token-usage 0.3.10 先行验证）：profile 的 node_modules 从未安装过 `@deepseek-ai/cordis`（仅 devDeps），插件 Node 侧裸导入一直正常——cordis-plugin-loader 的 require-builtins 机制把裸导入转发到宿主树解析；宿主树（全局 dsh 的 `node_modules/@deepseek-ai/`）确认存在 dsh-settings（0.1.1-rc.2）与 schemastery。安装期 pnpm 新增 unmet-peer 警告属预期噪音，与 cordis 类警告同类。
+自 0.3.2 起，运行时 import 的官方包（初版为 `@deepseek-ai/dsh-settings`、`@deepseek-ai/schemastery`，现已随插件演进涵盖 `@deepseek-ai/cordis`、`@deepseek-ai/dsh-host-webserver`、`@deepseek-ai/dsh-settings`、`@deepseek-ai/schemastery`，最低基线已随宿主演进至 `^0.2.0-rc.1`，且分发通道已于 0.4.0 起迁至 scoped npm 包 `@laoyuehanni/dsh-git-worktree`）均声明在 `peerDependencies`，`dependencies` 字段移除。运行时解析依据（同作者插件 @laoyuehanni/dsh-token-usage 0.3.10 先行验证）：profile 的 node_modules 从未安装过 `@deepseek-ai/cordis`（仅 devDeps），插件 Node 侧裸导入一直正常——cordis-plugin-loader 的 require-builtins 机制把裸导入转发到宿主树解析；宿主树（全局 dsh 的 `node_modules/@deepseek-ai/`）确认存在相应包。安装期 pnpm 新增 unmet-peer 警告属预期噪音，与 cordis 类警告同类。
 
 ## Alternatives considered
 

@@ -1,6 +1,7 @@
 # DR: README 范围收敛为背景/功能/安装配置
 
 Status: implemented
+Archived: 2026-12-05
 
 ## Problem
 

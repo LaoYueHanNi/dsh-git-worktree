@@ -8,7 +8,7 @@ Status: implemented
 
 代价是 `repoRoot` 的语义**反了**：它从此在任何一个工作树里都指向主检出。而两处下游继续把它当作「会话所在的目录」读：
 
-1. `BranchChip` 的会话作用域判据 `inLinkedWorktree = worktrees[main].path !== repoRoot`。两边都是主检出路径，比较恒等 → **恒 false**。[工作树会话的菜单作用域三分](2026-08-31-worktree-session-menu-scope.md)的整个收敛（行置灰、锁定、工具收起）因此静默失效：空白的工作树会话看到一个完整的、看起来什么都能干的菜单。
+1. `BranchChip` 的会话作用域判据 `inLinkedWorktree = worktrees[main].path !== repoRoot`。两边都是主检出路径，比较恒等 → **恒 false**。[工作树会话的菜单作用域三分](../archived/2026-08-31-worktree-session-menu-scope.md)的整个收敛（行置灰、锁定、工具收起）因此静默失效：空白的工作树会话看到一个完整的、看起来什么都能干的菜单。
 2. `handleUpdate` 的 `updateBranch(exec, facts.repoRoot)`。它的文档与 `updateBranch` 自己的文档都写着「更新查询目录所检出的分支」，实现却是更新主检出——在工作树会话里点「更新当前分支」，动的是另一个目录的分支。
 3. 同一类还有 `handleSwitch`（`switchBranch(repoRoot)`）与 `handleCreateBranch`（`createBranch(repoRoot)`）：两者都声明「在查询目录的 toplevel 执行」，实现都落在主检出。它们在工作树会话里本该不可达（前者的入口按作用域收起，后者被 `canCreate = !inLinkedWorktree` 关掉），但判据失效让它们同样可达。
 
