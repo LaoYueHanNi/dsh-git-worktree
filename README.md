@@ -21,7 +21,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/images/gitworktree.png" alt="dsh-git-worktree in the Web UI" width="100%" />
+  <img src="docs/images/hero.jpeg" alt="dsh-git-worktree — IDEA-Style Branch Picker, Commit Graph & Worktree Isolation for DeepSeek Harness" width="100%" />
 </p>
 
 ---
@@ -89,6 +89,10 @@ Existing worktree folders and plugin settings carry over untouched.
 - **Search & tracking indicators**: bottom search preserves ancestor folders and highlights hits; toolbar buttons locate the current branch and expand/collapse all. Tracking rows show green `↗N` / blue `↙N` divergence, a bare green `↗` for unpublished branches (only when the repo has a remote), and `!` for missing upstreams.
 - **In-place commit graph**: expand the branch popup to browse branches on the left and their real commit history and merge graph on the right without checking anything out. Select a commit for author, date, full message (3-line preview expanding into a scrollable body), and file summary.
 
+<p align="center">
+  <img src="docs/images/commit-graph.png" alt="Branch popup with an in-place commit graph, tracking marks and the Worktrees group" width="100%" />
+</p>
+
 <details>
 <summary>Details: Commit graph pagination, search & author cache</summary>
 
@@ -105,6 +109,10 @@ Existing worktree folders and plugin settings carry over untouched.
 - **Row context menu (keyboard: arrow keys + Enter)**: right-click any branch row for **Check out**, **New branch**, **New branch and check out**, **Rename** (local), **Delete** (local, safe `-d` — git refuses unmerged commits or occupied branches), and **Copy branch**; worktree rows offer **Go to this worktree**, **Copy path**, and **Remove worktree**.
 - **In-place flyouts**: secondary dialogs (create / rename / confirm) open in place of the menu, validate git ref rules and duplicates as you type, and keep the menu open after in-place actions so you can act on multiple rows in a run (failures keep the flyout open for retry).
 
+<p align="center">
+  <img src="docs/images/branch-menu.png" alt="Branch row context menu: check out, new branch, create worktree, push, rename, delete" width="100%" />
+</p>
+
 ---
 
 ### 3. Remote Sync, Fast-Forward Update, Push & Live Progress
@@ -113,6 +121,10 @@ Existing worktree folders and plugin settings carry over untouched.
 - **Fast-forward branch update**: update the current branch to its upstream from the toolbar or row menu. Divergence, missing upstreams, or conflicting working-tree changes are refused with git's own message — the plugin never stashes or rewrites history on your behalf.
 - **Compact branch push**: right-click **Push** on any local or worktree row to preview local commits (independent scroll above a fixed footer) while verifying the remote in the background, without switching checkouts or committing working files. Supports tag options (**All** / **Follow commits**) and **Force push** with an explicit lease (`--force-with-lease`).
 - **Floating live progress card**: fetch, update, and push run under a non-blocking IDEA-style floating card showing remote, git stage, count, speed, and a `×` cancel button. Survives switching sessions; long transfers are no longer killed by 20s/120s timeouts (only 5 silent minutes abort them).
+
+<p align="center">
+  <img src="docs/images/push-dialog.png" alt="Compact push review dialog with the commits to be pushed and tag options" width="100%" />
+</p>
 
 <details>
 <summary>Details: Push dialog behavior & concurrency rules</summary>
@@ -129,12 +141,24 @@ Existing worktree folders and plugin settings carry over untouched.
 
 - **Worktree isolation**: in a blank session, right-click any branch row for **Create worktree** or **New branch and worktree** (or flip the worktree toggle when picking a remote branch). Isolates into `<repo>/.dsh/gitworktree/<branch>/` (locally ignored via `.git/info/exclude` so `git status` stays clean) and registers a real workspace; recreating the same branch reuses its existing worktree wherever it lives. Once a session starts, the directory is locked and worktree creation verbs hide.
 - **Worktree quick hop**: the main checkout's blank-session menu groups live worktree branches under **Worktrees** (hover shows the path); **Go to this worktree** jumps straight into that directory for a fresh session.
+
+<p align="center">
+  <img src="docs/images/worktree-group.png" alt="Branch picker with tracking marks and the Worktrees group" width="100%" />
+</p>
 - **Safe worktree removal**: available from the **Worktrees** row menu and the manager dialog (disabled while a session is running). The confirmation dialog counts uncommitted files (red) and ahead commits, warns that workspace sessions will be archived, removes the git worktree (keeping the branch), and archives sessions / drops workspace registration only after git succeeds.
 - **Worktree manager & legacy storage**: open from **Settings → Plugins** to view every worktree across both per-repository `.dsh/gitworktree` layouts and the read-only legacy central root (`~/.dsh/gitworktree` by default, auto-migrating `~/.dsh/gitworktree/settings.json`), grouped by repository with source badges and orphan directories included; each row shows whether it is attached as a standalone workspace or a session directory.
+
+<p align="center">
+  <img src="docs/images/worktree-manager.png" alt="Manage worktrees dialog listing every worktree grouped by repository" width="100%" />
+</p>
 - **Blank name = random branch**: when cutting a new branch into a worktree, leave the name empty to get `<base>-<4 hex>`, avoiding existing branches and folders.
 - **Official entry takeover** (setting "Take over official new-worktree entry", on by default): hides DSH's own new-worktree control in the top-right of blank sessions so worktrees are created from the branch menu, and withdraws any leftover official worktree request on that session to prevent nested creation. The changes and review panels are unaffected.
 - **Session directory mode** (setting "Switch worktree directory in current workspace", off by default): worktrees are no longer registered as standalone workspaces; the session's working directory moves inside its repository workspace, as DSH's own worktrees do. A new worktree is created only when the first message is sent: a pending bar above the composer can be cancelled until then, creation reports each phase, and a failure offers Retry or Continue without worktree. Opening an existing worktree that already has a standalone workspace enters that workspace.
 - **Checkout PR / MR to isolated worktree**: open from the branch menu toolbar, a repository workspace's context menu, or DSH's optional Forge change-request card / diff toolbar. Fetches `refs/pull/<id>/head` (GitHub) or `refs/merge-requests/<id>/head` (GitLab) directly into `github-pr-<id>` / `gitlab-mr-<id>` without touching the main checkout — works with zero external CLI dependencies, and enhances with candidate lists, auto-tracking in the Forge panel, and one-click sync (including safe sync after remote force-push, with confirmation before discarding local commits) when `forge-bundle` is active.
+
+<p align="center">
+  <img src="docs/images/checkout-pr.png" alt="Checkout PR / MR to worktree dialog" width="100%" />
+</p>
 - **Official worktree management** (setting "Manage official worktrees", off by default): the manager also lists `<repo>/.agents/worktrees` under a "DSH official" group, which can be opened and removed manually but is never auto-pruned.
 
 > [!NOTE]

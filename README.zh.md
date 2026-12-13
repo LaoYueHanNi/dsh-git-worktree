@@ -21,7 +21,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/images/gitworktree_zh.png" alt="Web 界面中的 dsh-git-worktree" width="100%" />
+  <img src="docs/images/hero_zh.jpeg" alt="dsh-git-worktree — 面向 DeepSeek Harness 的 IDEA 风格分支管理、提交图谱与 Worktree 隔离插件" width="100%" />
 </p>
 
 ---
@@ -89,6 +89,10 @@ dsh plugin --profile web add @laoyuehanni/dsh-git-worktree
 - **搜索与上游标记**：底部搜索保留匹配分支的祖先目录并高亮命中；左侧工具栏提供定位当前分支及全部展开/折叠。本地与工作树行用绿色 `↗N` / 蓝色 `↙N` 表示领先与落后，无上游显示绿色 `↗`（无远程时不显示），上游失效显示 `!`。
 - **原位提交图谱**：点击分支菜单左侧图谱按钮即可原位扩大浮层，左侧浏览分支、右侧查看真实提交与合并关系，全程不检出分支。选中提交可查看作者、时间、完整正文（默认三行缩略，可展开内部滚动）与文件摘要。
 
+<p align="center">
+  <img src="docs/images/commit-graph_zh.png" alt="带原位提交图谱、上游标记与工作树分组的分支浮层" width="100%" />
+</p>
+
 <details>
 <summary>展开详情：提交图谱分页、搜索与作者缓存</summary>
 
@@ -105,6 +109,10 @@ dsh plugin --profile web add @laoyuehanni/dsh-git-worktree
 - **行级右键菜单（键盘支持方向键 + Enter）**：分支行提供「签出 / 新建 / 新建并检出 / 重命名（本地）/ 删除（本地，安全 `-d`，拒绝未合并或被占用分支）/ 复制分支」六个动作；工作树行提供「跳到此工作树 / 复制路径 / 删除工作树」。
 - **就地弹窗与连续操作**：新建、重命名、确认等二级弹窗直接在菜单位置展开，边输边校验 git ref 规则与重名；原地动作完成后菜单保持打开可连续操作，失败时保留弹窗便于改名重试。
 
+<p align="center">
+  <img src="docs/images/branch-menu_zh.png" alt="分支行右键菜单：检出、新建分支、创建工作树、推送、重命名、删除" width="100%" />
+</p>
+
 ---
 
 ### 3. 远程同步、快进更新、分支推送 & 实时进度
@@ -113,6 +121,10 @@ dsh plugin --profile web add @laoyuehanni/dsh-git-worktree
 - **快进更新当前分支**：工具栏或当前行右键可将当前分支快进到上游；本地分叉、无上游或工作区改动冲突时直接拒绝并给出 git 原话——插件绝不代你 stash 或改写历史。
 - **分支推送预览窗**：本地与工作树行右键「推送」打开独立预览窗，先展示本地待推送提交（独立滚动于固定底栏之上）并在后台校验远端，无需切换检出或提交工作区文件。支持推送 Git 标记（所有 / 跟随提交），下拉「强制推送」采用 `force-with-lease` 防止覆盖新提交。
 - **悬浮实时进度卡片**：提取、更新、推送期间显示类似 IDEA 后台任务的悬浮卡片，展示远程、git 原始阶段/计数/速度及右上角 `×` 取消按钮。不挡页面、切换会话仍在，长传输不再被 20s / 120s 超时误杀（仅 5 分钟无输出才终止）。
+
+<p align="center">
+  <img src="docs/images/push-dialog_zh.png" alt="紧凑的推送预览窗：待推送提交与 Git 标记选项" width="100%" />
+</p>
 
 <details>
 <summary>展开详情：推送弹窗交互与并发规则</summary>
@@ -129,12 +141,24 @@ dsh plugin --profile web add @laoyuehanni/dsh-git-worktree
 
 - **Worktree 隔离**：未开始的会话中，右键任意分支即可**「创建工作树」**或**「新建分支并创建工作树」**，隔离至 `<repo>/.dsh/gitworktree/<分支>/`（通过 `.git/info/exclude` 本地忽略，源仓库 `git status` 保持干净）并注册为真实工作区；重复创建同一分支自动复用已有 worktree。会话启动后目录锁定，工作树选项自动隐藏。
 - **工作树快捷入口**：主仓库空白会话把被 worktree 占用的分支归入**「工作树」**分组（hover 显示路径），右键「跳到此工作树」直接进入对应目录开启新会话。
+
+<p align="center">
+  <img src="docs/images/worktree-group_zh.png" alt="带上游标记与工作树分组的分支选择器" width="100%" />
+</p>
 - **安全删除工作树**：在「工作树」分组右键或管理弹窗中操作（有运行中会话时禁用）。确认弹窗会用红色标出未提交文件数、领先提交数，并提示对应工作区会话将归档；确认后先删 git worktree（分支保留），仅在 git 成功后才归档会话并注销工作区，失败则 DSH 侧零变更且支持原地重试。
 - **工作树管理 & 历史位置只读**：在 **设置 → 插件** 中打开管理弹窗，跨仓库列出各仓库 `.dsh/gitworktree` 与只读历史集中根（默认 `~/.dsh/gitworktree`，旧版 `settings.json` 自动迁入）下的全部工作树（含孤儿目录），按仓库分组并带来源标识；每行标出接入形态「独立工作区 / 会话目录」。
+
+<p align="center">
+  <img src="docs/images/worktree-manager_zh.png" alt="按仓库分组列出全部工作树的管理弹窗" width="100%" />
+</p>
 - **留空即随机分支**：「新建分支并创建工作树」时分支名可留空，自动以 `<基分支>-<4位十六进制>` 命名并避开已有分支与目录。
 - **接管官方入口**（设置「接管官方新建工作树入口」，默认开）：隐藏空白会话右上角 DSH 官方的新建工作树按钮，统一由左下角分支菜单创建，并撤销该会话上残留的官方工作树请求，避免嵌套创建；右侧变更与评审面板不受影响。
 - **会话目录模式**（设置「在当前工作区下切换工作树目录」，默认关）：开启后工作树不再注册为独立工作区，而是在所属仓库工作区下切换会话工作目录（与 DSH 官方方式一致）。新建工作树延迟到发送首条消息时才执行，输入框上方显示待建条，可随时取消；创建过程分步显示进度，失败可「重试」或「不使用工作树继续」。打开已有工作树时，若它已有独立工作区则直接进入该工作区。
 - **一键检出 PR / MR 到隔离工作树**：从分支菜单工具栏、主仓库右键菜单，或宿主可选 Forge PR 卡片 / Diff 工具栏打开。通过原生 Git 直接拉取 `refs/pull/<id>/head`（GitHub）或 `refs/merge-requests/<id>/head`（GitLab）到独立分支 `github-pr-<id>` / `gitlab-mr-<id>`，不改动主仓库当前分支；零外部 CLI 依赖可用，宿主启用 `forge-bundle` 时自动增强候选列表筛选、多 Remote 切换、会话 PR 面板回绑及已在 PR 工作树内的一键同步更新（远端 force-push 且本地无提交时自动同步，存在本地提交时二次确认防误丢）。
+
+<p align="center">
+  <img src="docs/images/checkout-pr_zh.png" alt="检出 PR / MR 到工作树弹窗" width="100%" />
+</p>
 - **纳管官方工作树**（设置「管理官方创建的工作树」，默认关）：管理弹窗一并列出 `<repo>/.agents/worktrees` 下的官方工作树（「DSH 官方」分组），可打开与手动删除，但始终不参与自动清理。
 
 > [!NOTE]
