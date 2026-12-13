@@ -17,6 +17,7 @@ import type {} from '@deepseek-ai/dsh-settings'
 import { DeferredWorktreeCoordinator, type DeferredAgentLike } from './deferred-worktree.js'
 import { childProcessExec } from './git.js'
 import { isForgeServiceLike, type ForgeServiceLike } from './pr.js'
+import { attachLinkedWorktreeGitGrants, isSandboxGitGrantHostLike } from './sandbox-git-grant.js'
 import {
   executeCreateWorktree, handleArmDeferredWorktree, handleCreateBranch, handleCreateWorktree, handleDeferredWorktreeAction, handleDeleteBranch, handleEnsureDirectory, handleFetch, handleGetDeferredWorktree, handleGroupWorktrees, handleHead, handleInspectWorktree, handlePathExists, handlePrCheckout, handlePrContext, handlePrResolve, handlePush, handlePushPlan, handlePushPreview, handlePurgeDirectory, handleRemoveWorktree, handleRenameBranch, handleSetSessionDirectory, handleStatus, handleSwitch, handleUpdate, handleWorktreesAll,
   type RouteDeps, type RouteLive, type RouteOutcome,
@@ -332,6 +333,17 @@ export function apply(ctx: Context, config: Config = {}): void {
         if (deferredWorktrees === coordinator) deferredWorktrees = undefined
         await coordinator.dispose()
       }, 'git-worktree: optional workingDirectory & deferred worktree bridge')
+    })
+    // In DSH 0.3.0+, `workspace-write` follows the Session's `cwd`, so Git
+    // writes inside a linked worktree need an explicit writable grant on the
+    // repository's shared `.git` directory. Upstream `sandbox-policy-git` only
+    // loads with the experimental Forge/Worktree bundle; registering here keeps
+    // Git writes working even when that bundle is disabled (and deduplicates
+    // automatically when it is enabled).
+    injectOptional(['fs', 'sandboxPolicy', 'workingDirectory'], (sandboxCtx) => {
+      if (isSandboxGitGrantHostLike(sandboxCtx)) {
+        attachLinkedWorktreeGitGrants(sandboxCtx)
+      }
     })
   }
 

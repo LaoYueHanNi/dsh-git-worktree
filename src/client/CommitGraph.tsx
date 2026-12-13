@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { IconCloseOutlineRegular, IconPanelLeftOutlineRegular, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { CommitDetail, CommitHistory } from '../wire.ts'
@@ -70,7 +70,7 @@ export function CommitGraph({ repoPath, branchRef, branch, branchEpoch = 0, bran
   /** Toggle visibility of the left branch tree column (useful on narrow viewports). */
   onToggleBranches?: () => void
   onClose: () => void
-  escapeRef: MutableRefObject<(() => boolean) | null>
+  escapeRef: RefObject<(() => boolean) | null>
   t: T
 }) {
   const [history, setHistory] = useState<CommitHistory | null>(null)

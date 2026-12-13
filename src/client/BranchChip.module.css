@@ -665,6 +665,8 @@
 .menuCard.menuCardGraph {
   width: min(1060px, calc(100vw - 24px));
   height: 700px;
+  container-type: inline-size;
+  container-name: branch-graph-card;
 }
 
 .menuCardGraph .menuMain {
@@ -674,6 +676,18 @@
 .menuToolActive {
   color: var(--dsw-alias-state-business-primary);
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+
+@container branch-graph-card (max-width: 780px) {
+  .menuMain {
+    flex-basis: 196px;
+  }
+}
+
+@container branch-graph-card (max-width: 640px) {
+  .menuMain {
+    flex-basis: 176px;
+  }
 }
 
 @media (max-width: 800px) {

@@ -4,6 +4,8 @@
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
+  container-type: inline-size;
+  container-name: commit-graph;
   border-left: 0.5px solid var(--dsw-alias-border-l2);
   font-size: 12px;
   color: var(--dsw-alias-label-primary);
@@ -136,10 +138,15 @@
   flex-shrink: 0;
 }
 
+.columns > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .columns > span:first-child { flex: 0 0 auto; }
-.columns > span:nth-child(2) { flex: 1; }
-.columns > span:nth-child(3) { width: 70px; }
-.columns > span:last-child { width: 99px; }
+.columns > span:nth-child(2) { flex: 1; min-width: 40px; }
+.columns > span:nth-child(3) { flex: 0 0 70px; width: 70px; }
+.columns > span:last-child { flex: 0 0 99px; width: 99px; }
 
 .list {
   flex: 1 1 0%;
@@ -360,14 +367,20 @@
   color: var(--dsw-alias-file-diff-deleted-marker, var(--dsw-alias-state-error-primary));
 }
 
-@media (max-width: 900px) {
-  .author,
-  .hash,
-  .columns > span:nth-child(3) {
+@container commit-graph (max-width: 560px) {
+  .hash {
     display: none;
   }
   .columns > span:last-child {
+    flex: 0 0 44px;
     width: 44px;
+  }
+}
+
+@container commit-graph (max-width: 440px) {
+  .author,
+  .columns > span:nth-child(3) {
+    display: none;
   }
 }
 

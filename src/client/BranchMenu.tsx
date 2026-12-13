@@ -93,6 +93,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
+import { computeGraphRect } from './graph-layout.ts'
 import {
   IconBranchOutlineRegular,
   IconCheckOutlineRegular,
@@ -894,18 +895,23 @@ export function BranchMenu({
       )
       // A resize during the expansion must immediately obey the new bounds,
       // rather than letting the old animation drift from the chip.
-      const nextBounds = [vw, vh, rect.left, rect.top, bounds.left, bounds.width, chromeTop].join(':')
+      const nextBounds = [vw, vh, rect.left, rect.top, bounds.left, bounds.width, chromeTop, branchesHidden ? 1 : 0].join(':')
       if (nextBounds !== previousBounds) {
         graphAnimationRef.current?.cancel()
         graphAnimationRef.current = null
         previousBounds = nextBounds
       }
       if (graphOpen) {
-        const width = Math.max(0, Math.min(1060, bounds.width, vw - 2 * MARGIN))
-        const ceiling = chromeTop + MARGIN
-        const height = Math.max(0, Math.min(700, lowerEdge - ceiling))
-        const left = Math.min(Math.max(bounds.left + (bounds.width - width) / 2, MARGIN), Math.max(MARGIN, vw - width - MARGIN))
-        setPos({ left, width, height, bottom: vh - lowerEdge })
+        setPos(computeGraphRect({
+          boundsLeft: bounds.left,
+          boundsWidth: bounds.width,
+          viewportWidth: vw,
+          viewportHeight: vh,
+          lowerEdge,
+          chromeTop,
+          margin: MARGIN,
+          branchesHidden,
+        }))
         return
       }
       const width = CARD_WIDTH
@@ -925,7 +931,7 @@ export function BranchMenu({
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
-  }, [open, anchorRef, graphOpen])
+  }, [open, anchorRef, graphOpen, branchesHidden])
 
   // Placement resolves in a second layout pass. Animate only after that
   // pass, keeping the same bottom edge when growing upward from the chip.
