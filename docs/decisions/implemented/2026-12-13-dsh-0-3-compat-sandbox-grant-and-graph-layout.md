@@ -12,7 +12,7 @@ DSH 0.3.0-rc.1（Cordis 4.2.0、React 19.3）引入了三类影响本插件的�
 
 ## Decision
 
-1. **保持运行时下限，升级开发依赖基线**：`engines.dsh`（`>=0.2.0-rc.1`）与 `peerDependencies` 不变；`devDependencies` 升级到 `@deepseek-ai/dsh-*@0.3.0-rc.1`、`@deepseek-ai/cordis@^4.2.0`、`@deepseek-ai/schemastery@^3.20.0`、`react@^19.3.1` 与 `@types/react@^19.3.0`，并将 `pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude` 收敛为 `'@deepseek-ai/*'`。`CommitGraph.tsx` 中已弃用的 `MutableRefObject` 替换为 `RefObject`。
+1. **保持运行时下限，升级开发依赖基线并放宽 DSH peer 范围**：`engines.dsh`（`>=0.2.0-rc.1`）不变，`peerDependencies` 中 `@deepseek-ai/dsh-host-webserver` 与 `@deepseek-ai/dsh-settings` 放宽为 `>=0.2.0-rc.1 || >=0.3.0-rc.1`（显式覆盖 `0.3.0-rc.*` 预发布元组，避免 `node-semver` 拒绝跨元组 prerelease）以消除 0.3.0-rc.1 下的 conflicting peer 警告；`devDependencies` 升级到 `@deepseek-ai/dsh-*@0.3.0-rc.1`、`@deepseek-ai/cordis@^4.2.0`、`@deepseek-ai/schemastery@^3.20.0`、`react@^19.3.1` 与 `@types/react@^19.3.0`，并将 `pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude` 收敛为 `'@deepseek-ai/*'`。`CommitGraph.tsx` 中已弃用的 `MutableRefObject` 替换为 `RefObject`。
 2. **宿主按需挂载关联工作树 Git 公共目录写授权（[src/sandbox-git-grant.ts](../../../src/sandbox-git-grant.ts)）**：
    - 在 [src/index.ts](../../../src/index.ts) 中通过可选注入 `['fs', 'sandboxPolicy', 'workingDirectory']` 挂载 `attachLinkedWorktreeGitGrants`。
    - 严格复现上游 `sandbox-policy-git` 的双向指针安全校验（`.git` 文件指针 → `<common>/worktrees/<name>` → `commondir` 指向 `<common>` 且 `gitdir` 回指 `<root>/.git`，校验 `HEAD`/`objects`/`refs`，拒绝 `<common>` 与 `<root>` 互含及指针位于其它可写根内的伪造路径，Windows 下空操作）。
