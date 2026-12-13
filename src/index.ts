@@ -17,7 +17,7 @@ import type {} from '@deepseek-ai/dsh-settings'
 import { DeferredWorktreeCoordinator, type DeferredAgentLike } from './deferred-worktree.js'
 import { childProcessExec } from './git.js'
 import { isForgeServiceLike, type ForgeServiceLike } from './pr.js'
-import { attachLinkedWorktreeGitGrants, isSandboxGitGrantHostLike } from './sandbox-git-grant.js'
+import { attachLinkedWorktreeGitGrants, isSandboxGitGrantHostLike, isWindowsWorktreeSandboxWriteRestricted, type SandboxPolicyLike } from './sandbox-git-grant.js'
 import {
   executeCreateWorktree, handleArmDeferredWorktree, handleCreateBranch, handleCreateWorktree, handleDeferredWorktreeAction, handleDeleteBranch, handleEnsureDirectory, handleFetch, handleGetDeferredWorktree, handleGroupWorktrees, handleHead, handleInspectWorktree, handlePathExists, handlePrCheckout, handlePrContext, handlePrResolve, handlePush, handlePushPlan, handlePushPreview, handlePurgeDirectory, handleRemoveWorktree, handleRenameBranch, handleSetSessionDirectory, handleStatus, handleSwitch, handleUpdate, handleWorktreesAll,
   type RouteDeps, type RouteLive, type RouteOutcome,
@@ -245,6 +245,17 @@ export function apply(ctx: Context, config: Config = {}): void {
   let sessionDirectorySetter: ((sessionId: string, path: string) => Promise<string>) | undefined
   let deferredWorktrees: DeferredWorktreeCoordinator | undefined
   let forgeService: ForgeServiceLike | undefined
+  let hostAgents: HostAgentRegistryLike | undefined
+  let hostSandboxPolicy: Pick<SandboxPolicyLike, 'resolve'> | undefined
+
+  const isSandboxGitWriteRestricted = (sessionId: string): boolean => {
+    if (process.platform !== 'win32' || hostAgents === undefined || hostSandboxPolicy === undefined) return false
+    const live = hostAgents.get(sessionId) as { readonly session?: unknown } | undefined
+    const session = typeof live === 'object' && live !== null && typeof live.session === 'object' && live.session !== null
+      ? live.session
+      : undefined
+    return isWindowsWorktreeSandboxWriteRestricted(hostSandboxPolicy, session, process.platform)
+  }
 
   const baseDeps = (): RouteDeps => ({
     exec: childProcessExec,
@@ -253,6 +264,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     sectionPostCreateCopyFiles: () => readVolatile(currentConfig().postCreateCopyFiles),
     sectionManageOfficialWorktrees: () => readVolatile(currentConfig().manageOfficialWorktrees),
     forge: () => forgeService,
+    isSandboxGitWriteRestricted,
     ...(sessionDirectorySetter === undefined ? {} : { setSessionDirectory: sessionDirectorySetter }),
     ...(deferredWorktrees === undefined ? {} : { deferredWorktrees }),
     home: () => homedir(),
@@ -298,6 +310,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       })
       sessionDirectorySetter = setter
       deferredWorktrees = coordinator
+      hostAgents = agentsCandidate
 
       const listen = (hostCtx as unknown as {
         on?: (event: string, listener: (...args: unknown[]) => unknown) => (() => void)
@@ -331,6 +344,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         unsubPreStep?.()
         if (sessionDirectorySetter === setter) sessionDirectorySetter = undefined
         if (deferredWorktrees === coordinator) deferredWorktrees = undefined
+        if (hostAgents === agentsCandidate) hostAgents = undefined
         await coordinator.dispose()
       }, 'git-worktree: optional workingDirectory & deferred worktree bridge')
     })
@@ -342,6 +356,10 @@ export function apply(ctx: Context, config: Config = {}): void {
     // automatically when it is enabled).
     injectOptional(['fs', 'sandboxPolicy', 'workingDirectory'], (sandboxCtx) => {
       if (isSandboxGitGrantHostLike(sandboxCtx)) {
+        hostSandboxPolicy = sandboxCtx.sandboxPolicy
+        sandboxCtx.effect(() => () => {
+          if (hostSandboxPolicy === sandboxCtx.sandboxPolicy) hostSandboxPolicy = undefined
+        }, 'git-worktree: optional sandboxPolicy probe bridge')
         attachLinkedWorktreeGitGrants(sandboxCtx)
       }
     })
@@ -423,7 +441,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     webCtx.effect(() => webCtx.webServer.register({ kind: 'exact', path: ROUTE_STATUS, handler: async (req: IncomingMessage, res: ServerResponse) => {
       /* v8 ignore next -- node:http always sets url on server requests. */
       const query = new URL(req.url ?? '/', 'http://x').searchParams
-      send(res, await handleStatus(deps(), query.get('path') ?? undefined))
+      send(res, await handleStatus(deps(), query.get('path') ?? undefined, query.get('sessionId') ?? undefined))
     } }), 'git-worktree: status route')
 
     webCtx.effect(() => webCtx.webServer.register({ kind: 'exact', path: ROUTE_HEAD, handler: async (req: IncomingMessage, res: ServerResponse) => {

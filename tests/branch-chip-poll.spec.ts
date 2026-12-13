@@ -175,7 +175,7 @@ describe('BranchChipDock poll recovery', () => {
     // A prop update renders even when no hook state changed.
     hooks.rerender()
     expect(await hooks.flush(render)).toBeNull()
-    expect(fetchStatus).toHaveBeenLastCalledWith('C:/other')
+    expect(fetchStatus).toHaveBeenLastCalledWith('C:/other', 's')
     await vi.advanceTimersByTimeAsync(HEAD_POLL_MS)
     expect(fetchHead).not.toHaveBeenCalled()
   })

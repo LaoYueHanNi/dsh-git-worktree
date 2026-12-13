@@ -59,6 +59,8 @@ export interface RouteDeps {
   deferredWorktrees?: DeferredWorktreeCoordinator
   /** Deterministic 4-hex generator seam for random cutout branch tests. */
   randomHex?: () => string
+  /** Host probe for Windows linked-worktree sessions under a restricted sandbox. */
+  isSandboxGitWriteRestricted?: (sessionId: string) => boolean
 }
 
 /** Real fs-backed one-level directory listing (names only). Plain FILES are
@@ -384,11 +386,14 @@ function gitFailure(error: GitError): RouteOutcome {
  * @param deps - host dependencies.
  * @param path - absolute directory the workspace reports.
  */
-export async function handleStatus(deps: RouteDeps, path: string | undefined): Promise<RouteOutcome> {
+export async function handleStatus(deps: RouteDeps, path: string | undefined, sessionId?: string): Promise<RouteOutcome> {
   if (path === undefined || !isAbsoluteDir(path)) return fail(400, 'query parameter "path" must be an absolute directory')
   const facts = await probeRepo(deps.exec, path, deps.dirExists)
   const rootDir = resolveRootDir(deps.sectionRootDir(), deps.home(), deps.envHome())
   if (facts === undefined) return { status: 200, body: { repo: false } }
+  const sandboxGitWriteRestricted = !facts.main && sessionId !== undefined && sessionId.length > 0
+    ? deps.isSandboxGitWriteRestricted?.(sessionId) === true
+    : false
   return {
     status: 200,
     body: {
@@ -400,6 +405,7 @@ export async function handleStatus(deps: RouteDeps, path: string | undefined): P
       branches: facts.branches,
       worktrees: facts.worktrees,
       rootDir,
+      ...(sandboxGitWriteRestricted ? { sandboxGitWriteRestricted: true as const } : {}),
     },
   }
 }

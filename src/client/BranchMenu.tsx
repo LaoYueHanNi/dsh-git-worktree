@@ -365,8 +365,43 @@ export interface BranchMenuProps {
   defaultGraph?: boolean
   /** Bumped when branch facts, fetch, or update may have moved a ref. */
   branchEpoch?: number
+  /** True only on Windows when this linked-worktree session runs under a
+   * restricted sandbox policy where external `.git` write grants are no-op. */
+  sandboxGitWriteRestricted?: boolean
   /** Bound locale translate (placeholder, empty state, heading, toolbar). */
   t: PropsLocale<'git-worktree'>['t']
+}
+
+/** LocalStorage key persisting dismissal of the Windows sandbox notice. */
+export const WIN_SANDBOX_NOTICE_DISMISSED_KEY = 'dsh-git-worktree:win-sandbox-notice-dismissed'
+
+function readSandboxNoticeDismissed(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(WIN_SANDBOX_NOTICE_DISMISSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function persistSandboxNoticeDismissed(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(WIN_SANDBOX_NOTICE_DISMISSED_KEY, '1')
+    }
+  } catch {
+    // Storage unavailable (private mode / restricted iframe) — in-memory dismissal still holds.
+  }
+}
+
+/** Horizontal ellipsis glyph for the trailing row-action trigger. */
+function MoreGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <circle cx="3.5" cy="8" r="1.25" />
+      <circle cx="8" cy="8" r="1.25" />
+      <circle cx="12.5" cy="8" r="1.25" />
+    </svg>
+  )
 }
 
 /**
@@ -538,9 +573,10 @@ const clearTooltip = (button: HTMLButtonElement): void => {
  * @returns null while closed or unplaced; otherwise the portaled card (+flyout).
  */
 export function BranchMenu({
-  open, repoPath, anchorRef, rows, currentBranch, confirm, onSelect, canCreate, canAdopt, canWorktree, onWorktree, onCutWorktree, onRemoveWorktree, worktreeRemovalBlocked, onCreate, onRename, onDelete, busy, onFetch, fetchBusy, onUpdate, onPush, onCheckoutPr, hasRemotes, updateBusy, onClose, defaultGraph = false, branchEpoch = 0, t,
+  open, repoPath, anchorRef, rows, currentBranch, confirm, onSelect, canCreate, canAdopt, canWorktree, onWorktree, onCutWorktree, onRemoveWorktree, worktreeRemovalBlocked, onCreate, onRename, onDelete, busy, onFetch, fetchBusy, onUpdate, onPush, onCheckoutPr, hasRemotes, updateBusy, onClose, defaultGraph = false, branchEpoch = 0, sandboxGitWriteRestricted = false, t,
 }: BranchMenuProps) {
   const cardRef = useRef<HTMLDivElement>(null)
+  const [sandboxNoticeDismissed, setSandboxNoticeDismissed] = useState<boolean>(readSandboxNoticeDismissed)
   const [graphOpen, setGraphOpen] = useState(false)
   const [menuWasOpen, setMenuWasOpen] = useState(open)
   if (open !== menuWasOpen) {
@@ -1111,6 +1147,8 @@ export function BranchMenu({
       // the whole-picker dismissal below (a click on another row must
       // keep the picker open).
       if (ctxStateRef.current !== null && ctxCardRef.current?.contains(event.target as Node) !== true) {
+        const moreBtn = event.target instanceof Element ? event.target.closest('[data-branch-more]') : null
+        if (moreBtn !== null) return
         setCtx(null)
         if (cardRef.current?.contains(event.target as Node) === true) return
       }
@@ -1378,14 +1416,10 @@ export function BranchMenu({
    * one over rows (headers, toolbar, and the search field keep it) and
    * neither selects nor picks on open, so it adds a surface, never a second
    * semantics. No shift-guard arming: the menu moves nothing. */
-  const rowEvents = (row: BranchRow | null, name: string): React.HTMLAttributes<HTMLButtonElement> => ({
+  const rowEvents = (name: string): React.HTMLAttributes<HTMLButtonElement> => ({
     onClick: () => { if (guardActive()) return; rowClick(buttonOf(name), name) },
     onMouseEnter: (event) => { gateTooltip(event.currentTarget, name) },
     onMouseLeave: (event) => { clearTooltip(event.currentTarget) },
-    onContextMenu: (event) => {
-      event.preventDefault()
-      setCtx({ row, name, x: event.clientX, y: event.clientY })
-    },
   })
 
   /** Wrap every case-insensitive occurrence of `needle` in `text` with the
@@ -1496,21 +1530,58 @@ export function BranchMenu({
    * all groups (a remote display name can never equal a local row; a
    * worktree row's branch has left the local group) — which is what the
    * buttonOf/commitFirst/center lookups rely on. */
-  const renderLeaf = (node: TreeNode, label: string, depth: number, prefix: string): React.ReactNode => (
+  /** Trailing `···` button on every actionable row: opens/toggles the same
+   * context menu anchored to the button, giving touch and non-right-click
+   * users full access to every verb without adding a second semantics. */
+  const renderMoreButton = (row: BranchRow | null, name: string): React.ReactNode => (
     <button
-      key={`${prefix}${node.path}`}
       type="button"
-      role="menuitem"
-      data-branch={node.path}
-      data-kind={node.leaf?.kind}
-      className={rowClass(node.path)}
-      style={{ paddingLeft: 8 + depth * 12 + LEAF_CHEVRON_SLOT }}
-      {...rowEvents(node.leaf, node.path)}
+      className={css.menuRowMore}
+      data-branch-more={name}
+      aria-label={t('rowMoreActions')}
+      title={t('rowMoreActions')}
+      aria-haspopup="menu"
+      aria-expanded={ctx?.name === name}
+      onClick={(event) => {
+        event.stopPropagation()
+        if (guardActive()) return
+        if (ctx?.name === name) {
+          setCtx(null)
+          return
+        }
+        setSelected(name)
+        const rect = event.currentTarget.getBoundingClientRect()
+        setCtx({ row, name, x: rect.right + 4, y: rect.top })
+      }}
     >
-      <span className={css.menuRowLabel}>{label}</span>
-      {renderArrows(node.leaf)}
-      {node.path === currentBranch && <IconCheckOutlineRegular size={14} />}
+      <MoreGlyph />
     </button>
+  )
+
+  const renderLeaf = (node: TreeNode, label: string, depth: number, prefix: string): React.ReactNode => (
+    <div
+      key={`${prefix}${node.path}`}
+      className={rowClass(node.path)}
+      onContextMenu={(event) => {
+        event.preventDefault()
+        setCtx({ row: node.leaf, name: node.path, x: event.clientX, y: event.clientY })
+      }}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        data-branch={node.path}
+        data-kind={node.leaf?.kind}
+        className={css.menuRowButton}
+        style={{ paddingLeft: 8 + depth * 12 + LEAF_CHEVRON_SLOT }}
+        {...rowEvents(node.path)}
+      >
+        <span className={css.menuRowLabel}>{label}</span>
+        {renderArrows(node.leaf)}
+        {node.path === currentBranch && <IconCheckOutlineRegular size={14} />}
+      </button>
+      {renderMoreButton(node.leaf, node.path)}
+    </div>
   )
 
   /** One flat worktree row: a direct hop target, one per linked worktree
@@ -1522,21 +1593,30 @@ export function BranchMenu({
    * the "you are here" mark the local group no longer holds (its branch
    * was filed into THIS group). */
   const renderFlatLeaf = (row: BranchRow, prefix: string): React.ReactNode => (
-    <button
+    <div
       key={`${prefix}${row.name}`}
-      type="button"
-      role="menuitem"
-      data-branch={row.name}
-      data-kind={row.kind}
       className={rowClass(row.name)}
-      title={row.path}
-      style={{ paddingLeft: 8 + 12 + LEAF_CHEVRON_SLOT }}
-      {...rowEvents(row, row.name)}
+      onContextMenu={(event) => {
+        event.preventDefault()
+        setCtx({ row, name: row.name, x: event.clientX, y: event.clientY })
+      }}
     >
-      <span className={css.menuRowLabel}>{row.name}</span>
-      {renderArrows(row)}
-      {row.name === currentBranch && <IconCheckOutlineRegular size={14} />}
-    </button>
+      <button
+        type="button"
+        role="menuitem"
+        data-branch={row.name}
+        data-kind={row.kind}
+        className={css.menuRowButton}
+        title={row.path}
+        style={{ paddingLeft: 8 + 12 + LEAF_CHEVRON_SLOT }}
+        {...rowEvents(row.name)}
+      >
+        <span className={css.menuRowLabel}>{row.name}</span>
+        {renderArrows(row)}
+        {row.name === currentBranch && <IconCheckOutlineRegular size={14} />}
+      </button>
+      {renderMoreButton(row, row.name)}
+    </div>
   )
 
   /** Recursive tree renderer. Linear chains — nodes that are neither a
@@ -1592,20 +1672,29 @@ export function BranchMenu({
       const childHit = subtreeMatches(node.children)
       if (leafHit) {
         out.push(
-          <button
+          <div
             key={`${prefix}${node.path}`}
-            type="button"
-            role="menuitem"
-            data-branch={node.path}
-            data-kind={node.leaf?.kind}
             className={rowClass(node.path)}
-            style={{ paddingLeft: 8 + depth * 12 + LEAF_CHEVRON_SLOT }}
-            {...rowEvents(node.leaf, node.path)}
+            onContextMenu={(event) => {
+              event.preventDefault()
+              setCtx({ row: node.leaf, name: node.path, x: event.clientX, y: event.clientY })
+            }}
           >
-            <span className={css.menuRowLabel}>{renderLabel(node.segment)}</span>
-            {renderArrows(node.leaf)}
-            {node.path === currentBranch && <IconCheckOutlineRegular size={14} />}
-          </button>,
+            <button
+              type="button"
+              role="menuitem"
+              data-branch={node.path}
+              data-kind={node.leaf?.kind}
+              className={css.menuRowButton}
+              style={{ paddingLeft: 8 + depth * 12 + LEAF_CHEVRON_SLOT }}
+              {...rowEvents(node.path)}
+            >
+              <span className={css.menuRowLabel}>{renderLabel(node.segment)}</span>
+              {renderArrows(node.leaf)}
+              {node.path === currentBranch && <IconCheckOutlineRegular size={14} />}
+            </button>
+            {renderMoreButton(node.leaf, node.path)}
+          </div>,
         )
       }
       if (childHit) {
@@ -2033,6 +2122,23 @@ export function BranchMenu({
           </div>
           <div className={`${css.menuMain} ${graphOpen && branchesHidden ? css.menuMainHidden : ''}`}>
             <div className={css.menuHeading}>{t('menuBranches')}</div>
+            {sandboxGitWriteRestricted && !sandboxNoticeDismissed && (
+              <div className={css.menuSandboxNotice} role="status" data-sandbox-notice>
+                <span className={css.menuSandboxNoticeText}>{t('sandboxWinWorktreeNotice')}</span>
+                <button
+                  type="button"
+                  className={css.menuSandboxNoticeClose}
+                  title={t('sandboxWinWorktreeNoticeDismiss')}
+                  aria-label={t('sandboxWinWorktreeNoticeDismiss')}
+                  onClick={() => {
+                    persistSandboxNoticeDismissed()
+                    setSandboxNoticeDismissed(true)
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            )}
             <div className={css.menuRows} role="presentation" ref={holdRowsCenter}>
               {needle === '' ? (
                 <>

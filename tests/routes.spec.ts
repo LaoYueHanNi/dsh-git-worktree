@@ -134,6 +134,31 @@ describe('handleStatus', () => {
     if (!('repo' in outcome.body) || !outcome.body.repo) throw new Error('expected repo facts')
     expect(outcome.body.rootDir).toBe(ENV_ROOT)
   })
+
+  it('sets sandboxGitWriteRestricted only for linked worktrees with a restricted session', async () => {
+    const linked = await handleStatus(
+      deps({ exec: scripted(LINKED_CALLS), isSandboxGitWriteRestricted: id => id === 'sess-1' }),
+      '/root/repo/feat-x',
+      'sess-1',
+    )
+    if (!('repo' in linked.body) || !linked.body.repo) throw new Error('expected repo facts')
+    expect(linked.body.sandboxGitWriteRestricted).toBe(true)
+
+    const mainCheckout = await handleStatus(
+      deps({ isSandboxGitWriteRestricted: () => true }),
+      '/repo',
+      'sess-1',
+    )
+    if (!('repo' in mainCheckout.body) || !mainCheckout.body.repo) throw new Error('expected repo facts')
+    expect(mainCheckout.body.sandboxGitWriteRestricted).toBeUndefined()
+
+    const noSession = await handleStatus(
+      deps({ exec: scripted(LINKED_CALLS), isSandboxGitWriteRestricted: () => true }),
+      '/root/repo/feat-x',
+    )
+    if (!('repo' in noSession.body) || !noSession.body.repo) throw new Error('expected repo facts')
+    expect(noSession.body.sandboxGitWriteRestricted).toBeUndefined()
+  })
 })
 
 describe('handleCreateWorktree', () => {

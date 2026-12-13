@@ -5,6 +5,8 @@ import { lstat, readFile, stat } from 'node:fs/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   attachLinkedWorktreeGitGrants,
+  isRestrictedSandboxPolicy,
+  isWindowsWorktreeSandboxWriteRestricted,
   resolveLinkedWorktree,
   type SandboxFsLike,
   type SandboxGitGrantHostLike,
@@ -216,5 +218,39 @@ describe('resolveLinkedWorktree & attachLinkedWorktreeGitGrants', () => {
     attachLinkedWorktreeGitGrants(winFake.host, 'win32')
     await winFake.emitCreated(agent)
     expect(winFake.registered.get(session) ?? []).toEqual([])
+  })
+})
+
+describe('Windows linked-worktree sandbox restriction probe', () => {
+  it('recognizes restricted sandbox modes and avoids false positives on unrestricted or unknown policies', () => {
+    expect(isRestrictedSandboxPolicy({ mode: 'workspace-write' })).toBe(true)
+    expect(isRestrictedSandboxPolicy({ type: 'read-only' })).toBe(true)
+    expect(isRestrictedSandboxPolicy({ preset: 'WORKSPACE-WRITE' })).toBe(true)
+    expect(isRestrictedSandboxPolicy({ sandboxMode: 'workspace-write' })).toBe(true)
+
+    expect(isRestrictedSandboxPolicy({ mode: 'danger-full-access' })).toBe(false)
+    expect(isRestrictedSandboxPolicy({ mode: 'full-access' })).toBe(false)
+    expect(isRestrictedSandboxPolicy({ mode: 'none' })).toBe(false)
+    expect(isRestrictedSandboxPolicy({ mode: 'workspace-write', enabled: false })).toBe(false)
+    expect(isRestrictedSandboxPolicy({ mode: 'workspace-write', fullAccess: true })).toBe(false)
+    expect(isRestrictedSandboxPolicy({ mode: 'workspace-write', unrestricted: true })).toBe(false)
+    expect(isRestrictedSandboxPolicy({ additionalWritableRoots: [] })).toBe(false)
+    expect(isRestrictedSandboxPolicy(null)).toBe(false)
+    expect(isRestrictedSandboxPolicy(undefined)).toBe(false)
+  })
+
+  it('reports restricted only on win32 with a live session and restricted policy', () => {
+    const session = {}
+    const restrictedPolicy = { resolve: () => ({ mode: 'workspace-write' }) }
+    const fullAccessPolicy = { resolve: () => ({ mode: 'danger-full-access' }) }
+    const throwingPolicy = { resolve: () => { throw new Error('boom') } }
+
+    expect(isWindowsWorktreeSandboxWriteRestricted(restrictedPolicy, session, 'win32')).toBe(true)
+    expect(isWindowsWorktreeSandboxWriteRestricted(restrictedPolicy, session, 'darwin')).toBe(false)
+    expect(isWindowsWorktreeSandboxWriteRestricted(restrictedPolicy, session, 'linux')).toBe(false)
+    expect(isWindowsWorktreeSandboxWriteRestricted(fullAccessPolicy, session, 'win32')).toBe(false)
+    expect(isWindowsWorktreeSandboxWriteRestricted(throwingPolicy, session, 'win32')).toBe(false)
+    expect(isWindowsWorktreeSandboxWriteRestricted(undefined, session, 'win32')).toBe(false)
+    expect(isWindowsWorktreeSandboxWriteRestricted(restrictedPolicy, undefined, 'win32')).toBe(false)
   })
 })

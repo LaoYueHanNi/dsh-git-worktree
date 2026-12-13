@@ -29,9 +29,75 @@ export interface SandboxFsLike {
   processPath(path: string): string
 }
 
+export interface SandboxPolicyResolveResult {
+  readonly additionalWritableRoots?: readonly string[]
+  readonly mode?: unknown
+  readonly type?: unknown
+  readonly kind?: unknown
+  readonly preset?: unknown
+  readonly sandboxMode?: unknown
+  readonly enabled?: unknown
+  readonly fullAccess?: unknown
+  readonly unrestricted?: unknown
+}
+
 export interface SandboxPolicyLike {
-  resolve(request: { readonly session: object }): { readonly additionalWritableRoots?: readonly string[] }
+  resolve(request: { readonly session: object }): SandboxPolicyResolveResult
   registerWritableRoot(session: object, directory: string): () => void
+}
+
+const RESTRICTED_SANDBOX_MODES = new Set([
+  'workspace-write',
+  'read-only',
+])
+
+const UNRESTRICTED_SANDBOX_MODES = new Set([
+  'danger-full-access',
+  'full-access',
+  'unrestricted',
+  'none',
+  'disabled',
+  'off',
+])
+
+/**
+ * Determine whether a resolved host sandbox policy restricts writes to the
+ * session working directory (e.g. `workspace-write` or `read-only`).
+ * Conservative by design: unknown or non-restricted shapes return `false` to
+ * avoid false-positive UI notices.
+ */
+export function isRestrictedSandboxPolicy(resolved: unknown): boolean {
+  if (typeof resolved !== 'object' || resolved === null) return false
+  const policy = resolved as SandboxPolicyResolveResult
+  if (policy.enabled === false || policy.fullAccess === true || policy.unrestricted === true) {
+    return false
+  }
+  const candidates = [policy.mode, policy.type, policy.kind, policy.preset, policy.sandboxMode]
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue
+    const normalized = candidate.trim().toLowerCase()
+    if (RESTRICTED_SANDBOX_MODES.has(normalized)) return true
+    if (UNRESTRICTED_SANDBOX_MODES.has(normalized)) return false
+  }
+  return false
+}
+
+/**
+ * True only on Windows when the live session's resolved sandbox policy is
+ * restricted (meaning linked-worktree writes to `<repo>/.git` cannot be
+ * granted via `additionalWritableRoots` under AppContainer).
+ */
+export function isWindowsWorktreeSandboxWriteRestricted(
+  policy: Pick<SandboxPolicyLike, 'resolve'> | undefined,
+  session: object | undefined,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== 'win32' || policy === undefined || session === undefined) return false
+  try {
+    return isRestrictedSandboxPolicy(policy.resolve({ session }))
+  } catch {
+    return false
+  }
 }
 
 export interface SandboxWorkingDirectoryLike {

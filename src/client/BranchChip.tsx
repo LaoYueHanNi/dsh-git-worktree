@@ -161,7 +161,7 @@ type RemovalFacts = { dirty: number; ahead?: number } | null | undefined
  * @param cwd - absolute session directory.
  * @returns the state holder and a refetch verb.
  */
-function useRepoStatus(cwd: string | undefined): readonly [StatusState, () => Promise<void>] {
+function useRepoStatus(cwd: string | undefined, sessionId?: string): readonly [StatusState, () => Promise<void>] {
   const [state, setState] = useState<StatusState>({ facts: null })
   // Mount, focus, and the HEAD poll can be in flight together. A slower
   // older response must not paint over a newer one.
@@ -172,23 +172,23 @@ function useRepoStatus(cwd: string | undefined): readonly [StatusState, () => Pr
       setState({ facts: null })
       return
     }
-    const result = await fetchStatus(cwd)
+    const result = await fetchStatus(cwd, sessionId)
     // A transient failure must not remove the label and its HEAD subscription.
     // Keep the last successful facts so the next tick can retry the change.
     if (ticket !== gen.current || !result.ok) return
     setState({ facts: result.repo ? result : null })
-  }, [cwd])
+  }, [cwd, sessionId])
   useEffect(() => {
     const ticket = ++gen.current
     let live = true
     setState({ facts: null })
     if (cwd !== undefined) {
-      void fetchStatus(cwd).then(result => {
+      void fetchStatus(cwd, sessionId).then(result => {
         if (live && ticket === gen.current) setState({ facts: result.ok && result.repo ? result : null })
       })
     }
     return () => { live = false }
-  }, [cwd])
+  }, [cwd, sessionId])
   return [state, load]
 }
 
@@ -448,7 +448,7 @@ function ChipConfirm({
 export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktree, isSwitchSessionDirectory, armDeferredWorktree, describeWorktreeRemoval, removeWorktree, pruneWorktrees, openGraphByDefault, t }: BranchChipDockProps) {
   const cwd = useSessions(state => selectSessionDirectory(state as never, sessionId))
   const session = useSession(s => s)
-  const [repo, refresh] = useRepoStatus(cwd)
+  const [repo, refresh] = useRepoStatus(cwd, sessionId)
   const syncJob = useSyncJob(cwd)
   const [menuOpen, setMenuOpen] = useState(false)
   const [confirm, setConfirm] = useState<ConfirmState | null>(null)
@@ -1111,6 +1111,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
         // nothing here reopens it.
         canAdopt={session.blank || inLinkedWorktree}
         canWorktree={session.blank && !inLinkedWorktree}
+        sandboxGitWriteRestricted={facts.sandboxGitWriteRestricted === true}
         onWorktree={(branch) => {
           // The reuse/new/remote-twin confirm staged from a RIGHT-CLICKED
           // row: the anchor was staged by the menu; here we look the row up

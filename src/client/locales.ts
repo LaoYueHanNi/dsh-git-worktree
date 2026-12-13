@@ -51,6 +51,9 @@ export type GitWorktreeKey =
   | 'menuNewBranchExists'
   | 'menuFetch'
   | 'menuUpdate'
+  | 'rowMoreActions'
+  | 'sandboxWinWorktreeNotice'
+  | 'sandboxWinWorktreeNoticeDismiss'
   | 'ctxCheckout'
   | 'ctxHop'
   | 'ctxWorktree'
@@ -417,6 +420,9 @@ export const en: Record<GitWorktreeKey, string> = {
   menuNewBranchExists: 'A branch with this name already exists',
   menuFetch: 'Fetch',
   menuUpdate: 'Update',
+  rowMoreActions: 'More actions',
+  sandboxWinWorktreeNotice: 'In Windows sandbox mode, Git metadata writes (e.g. git commit) in a linked worktree may be blocked. Switch to a less restricted permission mode or run them in the main repository terminal.',
+  sandboxWinWorktreeNoticeDismiss: 'Do not show again',
   ctxCheckout: 'Check out',
   ctxHop: 'Go to this worktree',
   ctxWorktree: 'Create worktree',
@@ -784,6 +790,9 @@ export const zh: Record<GitWorktreeKey, string> = {
   menuNewBranchExists: '同名分支已存在',
   menuFetch: '提取',
   menuUpdate: '更新',
+  rowMoreActions: '更多操作',
+  sandboxWinWorktreeNotice: 'Windows 沙箱模式下，关联工作树内执行 git commit 等写操作可能被拒绝；请切换更高权限/审批模式，或在主仓库终端执行。',
+  sandboxWinWorktreeNoticeDismiss: '不再提示',
   ctxCheckout: '签出',
   ctxHop: '跳到此工作树',
   ctxWorktree: '创建工作树',

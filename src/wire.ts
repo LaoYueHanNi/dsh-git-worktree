@@ -257,6 +257,10 @@ export type RepoStatus =
       worktrees: WorktreeEntry[]
       /** Resolved worktree storage root (absolute) — what the settings say today. */
       rootDir: string
+      /** True only on Windows when this linked-worktree session runs under a
+       * restricted sandbox policy (e.g. `workspace-write`) where external
+       * `<repo>/.git` write grants are unsupported. */
+      sandboxGitWriteRestricted?: true
     }
 
 /**

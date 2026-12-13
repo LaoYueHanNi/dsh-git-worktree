@@ -152,9 +152,12 @@ async function postStream<T>(url: string, body: unknown, live: LiveCall = {}): P
  * Repository status for one directory.
  * @param path - absolute workspace directory.
  */
-export async function fetchStatus(path: string): Promise<Call<RepoStatus>> {
+export async function fetchStatus(path: string, sessionId?: string): Promise<Call<RepoStatus>> {
   try {
-    const response = await fetch(`${ROUTE_STATUS}?path=${encodeURIComponent(path)}`, { cache: 'no-store' })
+    const query = sessionId !== undefined && sessionId.length > 0
+      ? `path=${encodeURIComponent(path)}&sessionId=${encodeURIComponent(sessionId)}`
+      : `path=${encodeURIComponent(path)}`
+    const response = await fetch(`${ROUTE_STATUS}?${query}`, { cache: 'no-store' })
     if (!response.ok) return { ok: false, error: `HTTP ${String(response.status)}` }
     return { ...(await response.json() as RepoStatus), ok: true }
   } catch (cause) {
