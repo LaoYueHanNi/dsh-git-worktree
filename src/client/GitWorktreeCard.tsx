@@ -250,12 +250,26 @@ export function GitWorktreeCard(props: GitWorktreeCardProps) {
         <span className={css.toggleHint}>{t('cardPostCreateCopyFilesHint')}</span>
         {!state.postCreateCopyFilesValid && <span className={css.copyFilesBad} role="alert">{t('cardPostCreateCopyFilesBad')}</span>}
       </label>
+      <label className={`${css.field} ${css.copyFilesRow}`} htmlFor="git-worktree-card-post-create-command">
+        <span className={css.fieldLabel}>{t('cardPostCreateCommandLabel')}</span>
+        <input
+          id="git-worktree-card-post-create-command"
+          type="text"
+          className={css.copyFilesInput}
+          style={{ minHeight: 'auto', resize: 'none' }}
+          disabled={lockInput}
+          placeholder={t('cardPostCreateCommandPlaceholder')}
+          value={state.postCreateCommandText}
+          onChange={event => { props.editPostCreateCommand(event.target.value) }}
+        />
+        <span className={css.toggleHint}>{t('cardPostCreateCommandHint')}</span>
+      </label>
       {history.length > 0 && (
         <div className={`${css.field} ${css.historyRow}`}>
           <span className={css.fieldLabel}>{t('cardPruneHistoryLabel')}</span>
           <ul className={css.history}>
-            {shownHistory.map(run => (
-              <li key={run.at} className={css.historyRun}>
+            {shownHistory.map((run, idx) => (
+              <li key={`${run.at}:${idx}`} className={css.historyRun}>
                 <span className={css.historyTime}>{timeLabel(run.at, historyNow, t)}</span>
                 {run.removed.length > 0
                   ? (

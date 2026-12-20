@@ -3,7 +3,7 @@
  * orphaned folder from disk, used by both WorktreeActionHost and WorktreeManagerModal.
  */
 
-import { Button, IconBranchOutlineRegular, Modal, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Checkbox, IconBranchOutlineRegular, Modal, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import css from './RemoveConfirmModal.module.css'
 
@@ -25,6 +25,8 @@ export interface RemoveConfirmModalProps {
   readonly archiveCount: number
   readonly removing: boolean
   readonly removeError: string | null
+  readonly deleteBranch?: boolean
+  readonly onDeleteBranchChange?: (checked: boolean) => void
   readonly onConfirm: () => void
   readonly onClose: () => void
   readonly t: Translate
@@ -42,11 +44,16 @@ export function RemoveConfirmModal({
   archiveCount,
   removing,
   removeError,
+  deleteBranch,
+  onDeleteBranchChange,
   onConfirm,
   onClose,
   t,
 }: RemoveConfirmModalProps) {
   const isOrphan = kind === 'orphan'
+  const showDeleteBranch = !isOrphan && branch !== null && onDeleteBranchChange !== undefined
+  const willDeleteBranch = showDeleteBranch && deleteBranch === true
+  const inspecting = !isOrphan && inspect === undefined && inspectError === null
   const title = t(isOrphan ? 'worktreePurge.title' : 'worktreeRemove.title')
   const description = t(isOrphan ? 'worktreePurge.desc' : 'worktreeRemove.desc')
   const confirmLabel = removing
@@ -67,7 +74,7 @@ export function RemoveConfirmModal({
           <Button
             variant="outline"
             className={css.dangerButton}
-            disabled={removing || running}
+            disabled={removing || running || inspecting}
             onClick={onConfirm}
           >
             {confirmLabel}
@@ -81,7 +88,9 @@ export function RemoveConfirmModal({
             <div className={css.branchRow}>
               <span className={css.branchIcon}><IconBranchOutlineRegular size={14} /></span>
               <span className={css.branchName} title={branch}>{branch}</span>
-              <Tag tone="neutral">{t('worktreeRemove.branchKeptBadge')}</Tag>
+              <Tag tone={willDeleteBranch ? 'warning' : 'neutral'}>
+                {t(willDeleteBranch ? 'worktreeRemove.branchDeletedBadge' : 'worktreeRemove.branchKeptBadge')}
+              </Tag>
             </div>
           )}
           <div className={css.targetPath} title={path}>{path}</div>
@@ -137,6 +146,17 @@ export function RemoveConfirmModal({
             <div className={css.error} role="alert">{removeError}</div>
           )}
         </div>
+
+        {showDeleteBranch && (
+          <div className={css.deleteBranchOption}>
+            <Checkbox
+              checked={deleteBranch === true}
+              onChange={onDeleteBranchChange}
+              disabled={removing}
+              label={t('worktreeRemove.deleteBranch', { branch })}
+            />
+          </div>
+        )}
       </div>
     </Modal>
   )

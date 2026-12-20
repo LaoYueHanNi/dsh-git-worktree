@@ -10,6 +10,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   Button,
+  Checkbox,
   IconBranchOutlineRegular,
   IconPlusOutlineRegular,
   Modal,
@@ -19,7 +20,8 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { BranchEntry, DeferredWorktreeSpec, RepoStatus } from '../wire.ts'
 import { branchNameIssue } from '../normalize.ts'
 import { closeWorktreeAction, getWorktreeAction, subscribeWorktreeAction } from './action-bus.ts'
-import { fetchStatus, requestInspectWorktree, requestWorktree, requestWorktreeCutout } from './api.ts'
+import { fetchStatus, requestGroupWorktrees, requestInspectWorktree, requestRestoreBranch, requestWorktree, requestWorktreeCutout } from './api.ts'
+import { deleteBranchAfterRemoval } from './worktree-remove-flow.ts'
 import { CheckoutPrModal } from './CheckoutPrModal.tsx'
 import { explainGitOpFailure } from './git-error.ts'
 import { RemoveConfirmModal } from './RemoveConfirmModal.tsx'
@@ -84,6 +86,10 @@ function RemoveWorktreeModal({
 }: RemoveModalProps) {
   const [inspect, setInspect] = useState<{ dirty: number; ahead: number | undefined } | null>(null)
   const [inspectError, setInspectError] = useState<string | null>(null)
+  const [repoRoot, setRepoRoot] = useState<string | null>(null)
+  const [deleteBranch, setDeleteBranch] = useState(false)
+  const [forceBranchPrompt, setForceBranchPrompt] = useState<{ repoRoot: string; branch: string; ahead?: number } | null>(null)
+  const [forcingBranch, setForcingBranch] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [removeError, setRemoveError] = useState<string | null>(null)
   const facts = describeWorktreeRemoval(path)
@@ -92,18 +98,44 @@ function RemoveWorktreeModal({
     let active = true
     setInspect(null)
     setInspectError(null)
+    setRepoRoot(null)
+    setDeleteBranch(false)
+    setForceBranchPrompt(null)
+    setForcingBranch(false)
     setRemoveError(null)
     void requestInspectWorktree(path).then((result) => {
       if (!active) return
       if (result.ok) setInspect({ dirty: result.dirty, ahead: result.ahead })
       else setInspectError(result.error)
     })
+    void requestGroupWorktrees([path]).then((result) => {
+      if (!active || !result.ok) return
+      const found = result.facts[path]
+      if (found?.repoRoot) setRepoRoot(found.repoRoot)
+    })
     return () => { active = false }
   }, [path])
 
   const handleClose = (): void => {
-    if (removing) return
+    if (removing || forcingBranch) return
     onClose()
+  }
+
+  const emitUndoBranchToast = (text: string, targetRoot: string, targetBranch: string, oid?: string): void => {
+    emitToast(
+      text,
+      'success',
+      oid === undefined
+        ? undefined
+        : {
+            label: t('undoAction'),
+            onClick: async () => {
+              const restored = await requestRestoreBranch(targetRoot, targetBranch, oid)
+              if (restored.ok) emitToast(t('restoreBranchDone', { branch: targetBranch }), 'success')
+              else emitToast(t('restoreBranchFailed', { branch: targetBranch, message: restored.error }))
+            },
+          },
+    )
   }
 
   const handleConfirm = (): void => {
@@ -111,10 +143,31 @@ function RemoveWorktreeModal({
     setRemoving(true)
     setRemoveError(null)
     const force = (inspect?.dirty ?? 0) > 0
+    const shouldDeleteBranch = deleteBranch && branch !== null && repoRoot !== null
+    const targetRoot = repoRoot
     void removeWorktree(path, force).then(
-      () => {
+      async () => {
         setRemoving(false)
         onRemoved(path)
+        if (shouldDeleteBranch && branch !== null && targetRoot !== null) {
+          const outcome = await deleteBranchAfterRemoval(targetRoot, branch, false)
+          if (outcome.kind === 'deleted') {
+            emitUndoBranchToast(t('worktreeRemove.removedWithBranch', { branch }), targetRoot, branch, outcome.oid)
+            onClose()
+            return
+          }
+          if (outcome.kind === 'unmerged') {
+            setForceBranchPrompt({
+              repoRoot: targetRoot,
+              branch,
+              ...(outcome.ahead === undefined ? {} : { ahead: outcome.ahead }),
+            })
+            return
+          }
+          emitToast(t('errorGeneric', { message: outcome.error }))
+          onClose()
+          return
+        }
         emitToast(t('contextMenu.removeDone'), 'success')
         onClose()
       },
@@ -122,6 +175,64 @@ function RemoveWorktreeModal({
         setRemoving(false)
         setRemoveError(reason instanceof Error ? reason.message : String(reason))
       },
+    )
+  }
+
+  if (forceBranchPrompt !== null) {
+    return (
+      <Modal
+        open
+        onClose={() => {
+          if (forcingBranch) return
+          emitToast(t('worktreeRemove.removedBranchKept', { branch: forceBranchPrompt.branch }))
+          onClose()
+        }}
+        closeLabel={t('close')}
+        title={t('worktreeRemove.forceBranchTitle')}
+        description={forceBranchPrompt.ahead !== undefined
+          ? t('worktreeRemove.forceBranchAhead', { branch: forceBranchPrompt.branch, n: forceBranchPrompt.ahead })
+          : t('worktreeRemove.forceBranchDesc', { branch: forceBranchPrompt.branch })}
+        footer={(
+          <>
+            <Button
+              variant="outline"
+              disabled={forcingBranch}
+              onClick={() => {
+                emitToast(t('worktreeRemove.removedBranchKept', { branch: forceBranchPrompt.branch }))
+                onClose()
+              }}
+            >
+              {t('worktreeRemove.keepBranchBtn')}
+            </Button>
+            <Button
+              variant="outline"
+              disabled={forcingBranch}
+              onClick={() => {
+                setForcingBranch(true)
+                const prompt = forceBranchPrompt
+                void deleteBranchAfterRemoval(prompt.repoRoot, prompt.branch, true).then((outcome) => {
+                  setForcingBranch(false)
+                  if (outcome.kind === 'deleted') {
+                    emitUndoBranchToast(
+                      t('worktreeRemove.removedWithBranch', { branch: prompt.branch }),
+                      prompt.repoRoot,
+                      prompt.branch,
+                      outcome.oid,
+                    )
+                  } else {
+                    emitToast(t('errorGeneric', { message: outcome.error }))
+                  }
+                  onClose()
+                })
+              }}
+            >
+              {t('worktreeRemove.forceDeleteBtn')}
+            </Button>
+          </>
+        )}
+      >
+        <div />
+      </Modal>
     )
   }
 
@@ -137,6 +248,7 @@ function RemoveWorktreeModal({
       archiveCount={facts.archiveCount}
       removing={removing}
       removeError={removeError}
+      {...(branch !== null && repoRoot !== null ? { deleteBranch, onDeleteBranchChange: setDeleteBranch } : {})}
       onConfirm={handleConfirm}
       onClose={handleClose}
       t={t}
@@ -186,12 +298,17 @@ function CreateWorktreeModal({
   const [status, setStatus] = useState<RepoReady | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
+  const [activeIndex, setActiveIndex] = useState(0)
   const [cutoutBase, setCutoutBase] = useState<string | null>(null)
   const [cutoutDraft, setCutoutDraft] = useState('')
+  const [carryChanges, setCarryChanges] = useState(false)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const cutoutInputRef = useRef<HTMLInputElement>(null)
+  const tRef = useRef(t)
+  tRef.current = t
 
   useEffect(() => {
     let active = true
@@ -200,6 +317,7 @@ function CreateWorktreeModal({
     setCreateError(null)
     setCutoutBase(null)
     setCutoutDraft('')
+    setCarryChanges(false)
     setQuery('')
     void fetchStatus(repoPath).then((result) => {
       if (!active) return
@@ -208,13 +326,13 @@ function CreateWorktreeModal({
         return
       }
       if (!result.repo) {
-        setLoadError(t('createModal.loadFailed', { message: 'not a git repository' }))
+        setLoadError(tRef.current('createModal.loadFailed', { message: 'not a git repository' }))
         return
       }
       setStatus(result)
     })
     return () => { active = false }
-  }, [repoPath, t])
+  }, [repoPath])
 
   useEffect(() => {
     if (status !== null && cutoutBase === null) inputRef.current?.focus()
@@ -251,6 +369,14 @@ function CreateWorktreeModal({
     return status.branches.filter(entry => entry.name.toLowerCase().includes(lower))
   }, [status, lower])
 
+  const isEmptyRepo = status !== null && status.branches.length === 0
+  const hasCutoutRow = !isEmptyRepo && trimmed === ''
+  const totalOptions = (hasCutoutRow ? 1 : 0) + filteredBranches.length
+
+  useEffect(() => {
+    setActiveIndex(0)
+  }, [query, status])
+
   const cutoutDraftError = cutoutBase === null ? null : validateCutoutBranchDraft(cutoutDraft, localBranchSet)
   const cutoutDraftHint = cutoutDraftError === 'duplicate'
     ? t('menuNewBranchExists')
@@ -258,12 +384,23 @@ function CreateWorktreeModal({
       ? t('menuNewBranchBad')
       : undefined
 
-  const finishWorktree = async (targetPath: string, warnings?: { fetchWarning?: string; excludeWarning?: string; copyWarning?: string }): Promise<void> => {
+  const finishWorktree = async (
+    targetPath: string,
+    warnings?: {
+      fetchWarning?: string
+      excludeWarning?: string
+      copyWarning?: string
+      carryWarning?: string
+      postCreateCommandWarning?: string
+    },
+  ): Promise<void> => {
     onCreated(targetPath)
     await adoptWorktree(targetPath, status === null ? undefined : { repoRoot: status.repoRoot })
     if (warnings?.fetchWarning !== undefined) emitToast(t('fetchWarning', { message: warnings.fetchWarning }))
     if (warnings?.excludeWarning !== undefined) emitToast(t('excludeWarning', { message: warnings.excludeWarning }))
     if (warnings?.copyWarning !== undefined) emitToast(t('copyWarning', { message: warnings.copyWarning }))
+    if (warnings?.carryWarning !== undefined) emitToast(t('carryWarning', { message: warnings.carryWarning }))
+    if (warnings?.postCreateCommandWarning !== undefined) emitToast(t('postCreateCommandWarning', { message: warnings.postCreateCommandWarning }))
     if (pruneWorktrees !== undefined) {
       void pruneWorktrees(targetPath).then((report) => {
         if (report === undefined) return
@@ -303,21 +440,21 @@ function CreateWorktreeModal({
   }
 
   const submitCutout = (): void => {
-    if (creating || status === null || cutoutBase === null || cutoutDraftError !== null) return
+    if (creating || status === null || isEmptyRepo || cutoutBase === null || cutoutDraftError !== null) return
     const custom = cutoutDraft.trim()
     setCreating(true)
     setCreateError(null)
     if (isSwitchSessionDirectory?.() === true && armDeferredWorktree !== undefined) {
       armDeferred(
         custom === ''
-          ? { repoPath, branch: cutoutBase, cutout: true, random: true }
-          : { repoPath, branch: cutoutBase, cutout: true, name: custom },
+          ? { repoPath, branch: cutoutBase, cutout: true, random: true, ...(carryChanges ? { carryChanges: true } : {}) }
+          : { repoPath, branch: cutoutBase, cutout: true, name: custom, ...(carryChanges ? { carryChanges: true } : {}) },
       )
       return
     }
     const call = custom === ''
-      ? requestWorktreeCutout(repoPath, cutoutBase, undefined, { random: true })
-      : requestWorktreeCutout(repoPath, cutoutBase, custom)
+      ? requestWorktreeCutout(repoPath, cutoutBase, undefined, { random: true, ...(carryChanges ? { carryChanges: true } : {}) })
+      : requestWorktreeCutout(repoPath, cutoutBase, custom, carryChanges ? { carryChanges: true } : undefined)
     void call.then(
       async (result) => {
         if (!result.ok) {
@@ -340,7 +477,7 @@ function CreateWorktreeModal({
   }
 
   const pickBranch = (entry: BranchEntry): void => {
-    if (creating || status === null) return
+    if (creating || status === null || isEmptyRepo) return
     setCreateError(null)
     const existingWt = worktreeByBranch.get(entry.name)
     if (existingWt !== undefined) {
@@ -359,10 +496,15 @@ function CreateWorktreeModal({
     }
     setCreating(true)
     if (isSwitchSessionDirectory?.() === true && armDeferredWorktree !== undefined) {
-      armDeferred({ repoPath, branch: entry.name, cutout: false })
+      armDeferred({
+        repoPath,
+        branch: entry.name,
+        cutout: false,
+        ...(carryChanges ? { carryChanges: true } : {}),
+      })
       return
     }
-    void requestWorktree(repoPath, entry.name).then(
+    void requestWorktree(repoPath, entry.name, carryChanges ? { carryChanges: true } : undefined).then(
       async (result) => {
         if (!result.ok) {
           setCreating(false)
@@ -411,55 +553,97 @@ function CreateWorktreeModal({
                 type="text"
                 className={css.searchInput}
                 value={query}
-                disabled={creating}
+                disabled={creating || isEmptyRepo}
                 placeholder={t('createModal.searchPlaceholder')}
                 onChange={(event) => {
                   setQuery(event.target.value)
                   setCreateError(null)
                 }}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || totalOptions === 0 || creating || isEmptyRepo) return
+                  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                    event.preventDefault()
+                    setActiveIndex((prev) => {
+                      const next = event.key === 'ArrowDown'
+                        ? (prev + 1) % totalOptions
+                        : (prev <= 0 ? totalOptions - 1 : prev - 1)
+                      const row = listRef.current?.querySelectorAll<HTMLButtonElement>('button[role="option"]')[next]
+                      row?.scrollIntoView({ block: 'nearest' })
+                      return next
+                    })
+                    return
+                  }
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    if (hasCutoutRow && activeIndex === 0) {
+                      openCutoutPrompt(status.currentBranch)
+                      return
+                    }
+                    const branchIdx = hasCutoutRow ? activeIndex - 1 : activeIndex
+                    const picked = filteredBranches[branchIdx]
+                    if (picked !== undefined) pickBranch(picked)
+                  }
+                }}
               />
               {creating && cutoutBase === null && <div className={css.status} role="status">{t('createModal.creating')}</div>}
               {createError !== null && cutoutBase === null && <div className={css.error} role="alert">{createError}</div>}
-              <div className={css.list} role="listbox">
-                {trimmed === '' && (
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={false}
-                    className={`${css.branchRow} ${css.cutoutRow}`}
-                    disabled={creating}
-                    onClick={() => { openCutoutPrompt(status.currentBranch) }}
-                  >
-                    <span className={css.branchIcon} aria-hidden="true"><IconPlusOutlineRegular size={14} /></span>
-                    <span className={css.branchName}>
-                      {t('createModal.cutFromBranch', { base: status.currentBranch })}
-                    </span>
-                  </button>
-                )}
-                {filteredBranches.map((entry) => {
-                  const hasWorktree = worktreeByBranch.has(entry.name)
-                  const isCurrent = entry.kind === 'local' && entry.name === status.currentBranch
-                  return (
+              {isEmptyRepo ? (
+                <div className={css.emptyRepo} role="status">{t('emptyRepoWorktreeHint')}</div>
+              ) : (
+                <div ref={listRef} className={css.list} role="listbox">
+                  {hasCutoutRow && (
                     <button
-                      key={`${entry.kind}:${entry.name}`}
                       type="button"
                       role="option"
-                      aria-selected={false}
-                      className={css.branchRow}
+                      aria-selected={activeIndex === 0}
+                      className={`${css.branchRow} ${css.cutoutRow} ${activeIndex === 0 ? css.branchRowActive : ''}`}
                       disabled={creating}
-                      onClick={() => { pickBranch(entry) }}
+                      onMouseEnter={() => { setActiveIndex(0) }}
+                      onClick={() => { openCutoutPrompt(status.currentBranch) }}
                     >
-                      <span className={css.branchIcon} aria-hidden="true"><IconBranchOutlineRegular size={14} /></span>
-                      <span className={css.branchName}>{entry.name}</span>
-                      {isCurrent && <Tag tone="neutral">{t('createModal.tagCurrent')}</Tag>}
-                      {hasWorktree && <Tag tone="neutral">{t('createModal.tagWorktree')}</Tag>}
-                      {entry.kind === 'remote' && <Tag tone="neutral">{t('createModal.tagRemote')}</Tag>}
+                      <span className={css.branchIcon} aria-hidden="true"><IconPlusOutlineRegular size={14} /></span>
+                      <span className={css.branchName}>
+                        {t('createModal.cutFromBranch', { base: status.currentBranch })}
+                      </span>
                     </button>
-                  )
-                })}
-                {filteredBranches.length === 0 && (
-                  <div className={css.empty}>{t('createModal.noMatches')}</div>
-                )}
+                  )}
+                  {filteredBranches.map((entry, idx) => {
+                    const optionIdx = (hasCutoutRow ? 1 : 0) + idx
+                    const isActive = activeIndex === optionIdx
+                    const hasWorktree = worktreeByBranch.has(entry.name)
+                    const isCurrent = entry.kind === 'local' && entry.name === status.currentBranch
+                    return (
+                      <button
+                        key={`${entry.kind}:${entry.name}`}
+                        type="button"
+                        role="option"
+                        aria-selected={isActive}
+                        className={`${css.branchRow} ${isActive ? css.branchRowActive : ''}`}
+                        disabled={creating}
+                        onMouseEnter={() => { setActiveIndex(optionIdx) }}
+                        onClick={() => { pickBranch(entry) }}
+                      >
+                        <span className={css.branchIcon} aria-hidden="true"><IconBranchOutlineRegular size={14} /></span>
+                        <span className={css.branchName}>{entry.name}</span>
+                        {isCurrent && <Tag tone="neutral">{t('createModal.tagCurrent')}</Tag>}
+                        {hasWorktree && <Tag tone="neutral">{t('createModal.tagWorktree')}</Tag>}
+                        {entry.kind === 'remote' && <Tag tone="neutral">{t('createModal.tagRemote')}</Tag>}
+                      </button>
+                    )
+                  })}
+                  {filteredBranches.length === 0 && (
+                    <div className={css.empty}>{t('createModal.noMatches')}</div>
+                  )}
+                </div>
+              )}
+              <div className={css.carryOption}>
+                <Checkbox
+                  checked={carryChanges}
+                  onChange={setCarryChanges}
+                  label={t('carryChangesLabel')}
+                  disabled={creating || isEmptyRepo}
+                />
+                <p className={css.carryHint}>{t('carryChangesHint')}</p>
               </div>
             </>
           )}
@@ -510,6 +694,15 @@ function CreateWorktreeModal({
               }}
             />
             <p className={css.hint}>{t('createModal.cutoutHint')}</p>
+            <div className={css.carryOption}>
+              <Checkbox
+                checked={carryChanges}
+                onChange={setCarryChanges}
+                label={t('carryChangesLabel')}
+                disabled={creating || isEmptyRepo}
+              />
+              <p className={css.carryHint}>{t('carryChangesHint')}</p>
+            </div>
             {cutoutDraftHint !== undefined && (
               <div className={css.error} role="status">{cutoutDraftHint}</div>
             )}

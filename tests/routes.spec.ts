@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Exec, ExecResult } from '../src/git.ts'
 import { WORKTREE_EXCLUDE_RULE } from '../src/git.ts'
 import {
-  handleCreateBranch, handleCreateWorktree, handleDeleteBranch, handleEnsureDirectory, handleFetch, handleGroupWorktrees, handleInspectWorktree, handlePathExists, handlePurgeDirectory, handleRemoveWorktree, handleRenameBranch, handleStatus, handleSwitch, handleUpdate, handleWorktreesAll,
+  handleCreateBranch, handleCreateWorktree, handleDeleteBranch, handleEnsureDirectory, handleFetch, handleGroupWorktrees, handleInspectWorktree, handleMergeCleanup, handlePathExists, handlePurgeDirectory, handleRemoveWorktree, handleRenameBranch, handleRestoreBranch, handleStatus, handleSwitch, handleUpdate, handleWorktreesAll,
   type RouteDeps, type RouteLive,
 } from '../src/routes.ts'
 import type { SyncEvent } from '../src/wire.ts'
@@ -597,10 +597,22 @@ describe('handleDeleteBranch', () => {
     expect(outcome).toEqual({ status: 200, body: { branch: 'feat/x' } })
   })
 
-  it('rejects unknown body keys, a non-absolute repoPath, and an empty name', async () => {
-    expect((await handleDeleteBranch(deps(), { repoPath: '/repo', name: 'feat/x', force: true })).status).toBe(400)
+  it('rejects unknown body keys, mistyped force, a non-absolute repoPath, and an empty name', async () => {
+    expect((await handleDeleteBranch(deps(), { repoPath: '/repo', name: 'feat/x', extra: true })).status).toBe(400)
+    expect((await handleDeleteBranch(deps(), { repoPath: '/repo', name: 'feat/x', force: 'yes' })).status).toBe(400)
     expect((await handleDeleteBranch(deps(), { repoPath: 'repo', name: 'feat/x' })).status).toBe(400)
     expect((await handleDeleteBranch(deps(), { repoPath: '/repo', name: '  ' })).status).toBe(400)
+  })
+
+  it('supports explicit force deletion (-D) and returns captured tip OID for undo restore', async () => {
+    const oid = 'a'.repeat(40)
+    const calls = {
+      ...REPO_CALLS,
+      'rev-parse --verify --end-of-options refs/heads/feat/x': { stdout: `${oid}\n` },
+      'branch -D feat/x': { stdout: `Deleted branch feat/x (was ${oid.slice(0, 7)}).\n` },
+    } as Record<string, Partial<ExecResult>>
+    const outcome = await handleDeleteBranch(deps({ exec: scripted(calls) }), { repoPath: '/repo', name: 'feat/x', force: true })
+    expect(outcome).toEqual({ status: 200, body: { branch: 'feat/x', oid } })
   })
 
   it('rejects a leading dash before it can ride the command line as a flag', async () => {

@@ -12,7 +12,7 @@
  * plugin has already granted the exact same common directory.
  */
 
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 const GITDIR_POINTER = /^gitdir:[ \t]*(.+?)[ \t\r]*$/m
 const POINTER_BYTES = 8192
@@ -131,6 +131,10 @@ interface Grant {
   readonly dispose: () => void
 }
 
+function samePath(a: string | undefined, b: string | undefined): boolean {
+  return a !== undefined && b !== undefined && a.length > 0 && b.length > 0 && resolve(a) === resolve(b)
+}
+
 function within(root: string, target: string): boolean {
   const rest = relative(root, target)
   return rest === '' || (rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest))
@@ -177,10 +181,10 @@ export async function resolveLinkedWorktree(
   if (administration === undefined || basename(dirname(administration)) !== 'worktrees') return undefined
   const common = dirname(dirname(administration))
   const commonPointer = await readPointer(fs, 'commondir', administration, signal)
-  if (commonPointer === undefined || await directoryAt(fs, commonPointer, administration, signal) !== common) return undefined
+  if (commonPointer === undefined || !samePath(await directoryAt(fs, commonPointer, administration, signal), common)) return undefined
   const back = await readPointer(fs, 'gitdir', administration, signal)
   if (back === undefined) return undefined
-  if (fs.processPath(await fs.resolve(back, { cwd: administration, signal })) !== join(checkout, '.git')) return undefined
+  if (!samePath(fs.processPath(await fs.resolve(back, { cwd: administration, signal })), join(checkout, '.git'))) return undefined
   if (within(common, checkout) || within(checkout, common)) return undefined
   return await isGitDirectory(fs, common, signal) ? { common, administration } : undefined
 }
@@ -214,11 +218,18 @@ export function attachLinkedWorktreeGitGrants(
   if (platform === 'win32') return
 
   const grants = new WeakMap<object, Grant>()
+  const epochs = new WeakMap<object, number>()
   const activeDisposers = new Set<() => void>()
   const warned = new WeakMap<object, string>()
   const disposedAgents = new WeakSet<object>()
   const reads = new Set<Promise<void>>()
   const lifetime = new AbortController()
+
+  const nextEpoch = (session: object): number => {
+    const next = (epochs.get(session) ?? 0) + 1
+    epochs.set(session, next)
+    return next
+  }
 
   const release = (session: object): void => {
     const existing = grants.get(session)
@@ -233,13 +244,13 @@ export function attachLinkedWorktreeGitGrants(
     found: LinkedWorktreeDirs,
     signal: AbortSignal,
   ): Promise<'already-granted' | 'forgeable' | 'ok'> => {
-    if (grants.get(session)?.directory === found.common) return 'ok'
+    if (samePath(grants.get(session)?.directory, found.common)) return 'ok'
     const roots = host.sandboxPolicy.resolve({ session }).additionalWritableRoots ?? []
     for (const granted of roots) {
       const directory = await directoryAt(host.fs, granted, granted, signal)
       if (directory === undefined) continue
       // Another provider (e.g. official sandbox-policy-git) already granted the exact Git dir.
-      if (directory === found.common) return 'already-granted'
+      if (samePath(directory, found.common)) return 'already-granted'
       if (within(directory, found.administration)) return 'forgeable'
     }
     return 'ok'
@@ -247,26 +258,37 @@ export function attachLinkedWorktreeGitGrants(
 
   const read = async (agent: SandboxAgentLike, root: string, caller: AbortSignal | undefined): Promise<void> => {
     const session = agent.session
-    if (grants.get(session)?.root !== root) release(session)
+    const epoch = nextEpoch(session)
+    if (!samePath(grants.get(session)?.root, root)) release(session)
     const signal = caller === undefined ? lifetime.signal : AbortSignal.any([lifetime.signal, caller])
     let directory: string | undefined
     try {
       const found = await resolveLinkedWorktree(host.fs, root, signal)
+      if (epochs.get(session) !== epoch) return
       if (found !== undefined) {
         const status = await checkExistingRoots(session, found, signal)
+        if (epochs.get(session) !== epoch) return
         if (status === 'ok') directory = found.common
       }
     } catch (error: unknown) {
-      if (signal.aborted) return
-      if (warned.get(session) !== root) {
+      if (signal.aborted || epochs.get(session) !== epoch) return
+      if (!samePath(warned.get(session), root)) {
         warned.set(session, root)
         host.logger?.warn?.(`git-worktree: could not inspect Git layout of ${JSON.stringify(root)} for sandbox write grant: ${String(error)}`)
       }
     }
-    if (signal.aborted || disposedAgents.has(agent) || host.workingDirectory.get(session) !== root) return
-    if (grants.get(session)?.directory === directory) return
+    if (
+      signal.aborted
+      || disposedAgents.has(agent)
+      || epochs.get(session) !== epoch
+      || !samePath(host.workingDirectory.get(session), root)
+    ) return
+    if (samePath(grants.get(session)?.directory, directory)) return
+    if (directory === undefined) {
+      release(session)
+      return
+    }
     release(session)
-    if (directory === undefined) return
     try {
       const dispose = host.sandboxPolicy.registerWritableRoot(session, directory)
       activeDisposers.add(dispose)
@@ -302,13 +324,17 @@ export function attachLinkedWorktreeGitGrants(
   const unsubEvent = host.on('session/event', (session: unknown, event: unknown) => {
     const ev = event as { readonly type?: string; readonly data?: { readonly cwd?: string } } | undefined
     if (typeof session === 'object' && session !== null && ev?.type === 'workspace-root/change') {
-      if (grants.get(session)?.root !== ev.data?.cwd) release(session)
+      if (!samePath(grants.get(session)?.root, ev.data?.cwd)) {
+        nextEpoch(session)
+        release(session)
+      }
     }
   }, { prepend: true })
 
   const unsubDisposed = host.on('agent/disposed', (payload: unknown) => {
     const record = payload as { readonly agent?: SandboxAgentLike } | undefined
     if (record?.agent === undefined) return
+    nextEpoch(record.agent.session)
     disposedAgents.add(record.agent)
     release(record.agent.session)
   })

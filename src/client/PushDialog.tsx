@@ -172,10 +172,12 @@ export function PushDialog({ repoPath, repoName, branch, branchInfo, busy, resum
   const preview = current?.data
   const displayPreview = preview ?? (localState?.destination === destination ? localState.data : undefined)
   // Ahead is relative to the upstream, which may differ from the configured
-  // push destination. Reuse it only while planning or for that exact target.
+  // push destination. Reuse it while planning only when ahead > 0, or once
+  // the resolved destination matches that exact upstream.
   const reuseAhead = branchInfo?.kind === 'local' && branchInfo.name === branch
     && branchInfo.upstream !== undefined && !branchInfo.upstreamGone
-    && (destination === null || branchInfo.upstream === `${destination.remote}/${destination.target}`)
+    && ((destination === null && (branchInfo.ahead ?? 0) > 0)
+      || (destination !== null && branchInfo.upstream === `${destination.remote}/${destination.target}`))
   const knownTotal = reuseAhead ? branchInfo.ahead ?? 0 : undefined
   const checking = destination !== null && preview === undefined && current?.error === undefined && planError === null
   const disabled = busy || sending
@@ -193,8 +195,8 @@ export function PushDialog({ repoPath, repoName, branch, branchInfo, busy, resum
     setPreviewState(null)
     setLocalState(null)
     keepLocalFor.current = null
-    if (plan === null) setPlanRetry(value => value + 1)
-    else setRetry(value => value + 1)
+    setPlanRetry(value => value + 1)
+    setRetry(value => value + 1)
   }
   /** A new object re-reads the destination from the remote, so an unchanged
    * choice (same remote re-picked, same name re-applied) must not make one. */
@@ -244,6 +246,12 @@ export function PushDialog({ repoPath, repoName, branch, branchInfo, busy, resum
 
   return <Modal open headless title={`${t('pushTitle')} · ${repoName}`} onClose={close} className={css.dialog ?? ''}
     onKeyDownCapture={event => {
+      if (event.key === 'Escape' && menu !== null) {
+        event.preventDefault()
+        event.stopPropagation()
+        setMenu(null)
+        return
+      }
       if (event.key === 'Escape' && editing) {
         event.preventDefault()
         event.stopPropagation()
@@ -290,7 +298,17 @@ export function PushDialog({ repoPath, repoName, branch, branchInfo, busy, resum
                   event.stopPropagation()
                   applyTarget()
                 }} />
-              <p className={css.hint}>{draftIssue === null || draftIssue === 'empty' ? t('pushApplyEnter') : t('menuNewBranchBad')}</p>
+              <div className={css.editorFooter}>
+                <p className={css.hint}>{draftIssue === null || draftIssue === 'empty' ? t('pushApplyEnter') : t('menuNewBranchBad')}</p>
+                <button
+                  type="button"
+                  className={css.editorApply}
+                  disabled={draftIssue !== null}
+                  onClick={applyTarget}
+                >
+                  {t('pushApply')}
+                </button>
+              </div>
             </div>}
           </div>
         </div>}

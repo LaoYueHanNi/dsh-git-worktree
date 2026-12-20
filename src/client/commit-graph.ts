@@ -20,6 +20,19 @@ export function shouldAutoLoadHistory(
   return metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight <= HISTORY_SCROLL_SLACK
 }
 
+/** Format a commit timestamp compactly: `MM-DD` within the current year, `YY-MM` for older years. */
+export function formatCommitDate(iso: string, now: Date = new Date()): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  if (d.getFullYear() === now.getFullYear()) {
+    const dd = String(d.getDate()).padStart(2, '0')
+    return `${mm}-${dd}`
+  }
+  const yy = String(d.getFullYear() % 100).padStart(2, '0')
+  return `${yy}-${mm}`
+}
+
 /** Keep the selection inside the filtered rows, without scanning per row. */
 export function filterCommits(commits: readonly HistoryCommit[], query: string, author: string, selected: string | null): {
   visible: { item: HistoryCommit; index: number }[]

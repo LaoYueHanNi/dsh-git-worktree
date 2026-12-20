@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, normalize, resolve } from 'node:path'
 import {
-  addWorktree, addWorktreeCutout, appendWorktreeExclude, createBranch, cutoutBranchName, deleteBranch, fetchAll, fsSweepDir, inspectWorktree, probeRepo, probeWorkspaceGit, removeWorktree, renameBranch, switchBranch, updateBranch, WORKTREE_EXCLUDE_RULE,
+  addWorktree, addWorktreeCutout, appendWorktreeExclude, createBranch, cutoutBranchName, deleteBranch, execEnv, fetchAll, fsSweepDir, inspectWorktree, probeRepo, probeWorkspaceGit, removeWorktree, renameBranch, switchBranch, updateBranch, WORKTREE_EXCLUDE_RULE,
   type ExcludeSeams, type Exec, type ExecResult,
 } from '../src/git.ts'
 
@@ -689,5 +689,20 @@ describe('appendWorktreeExclude', () => {
       mkdir: async () => {},
     }
     await expect(appendWorktreeExclude(seams, '/repo')).resolves.toContain('EACCES')
+  })
+})
+
+describe('execEnv', () => {
+  it('always forces English git diagnostics while preserving nonInteractive flags', () => {
+    const plain = execEnv({})
+    expect(plain.env.LC_MESSAGES).toBe('C')
+    expect(plain.env.LANGUAGE).toBe('en')
+    expect(plain.env.GIT_TERMINAL_PROMPT).toBeUndefined()
+
+    const nonInteractive = execEnv({ nonInteractive: true })
+    expect(nonInteractive.env.LC_MESSAGES).toBe('C')
+    expect(nonInteractive.env.LANGUAGE).toBe('en')
+    expect(nonInteractive.env.GIT_TERMINAL_PROMPT).toBe('0')
+    expect(nonInteractive.env.GCM_INTERACTIVE).toBe('never')
   })
 })

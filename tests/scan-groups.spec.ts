@@ -41,4 +41,37 @@ describe('scan-groups repository scoping', () => {
       'orphans',
     ])
   })
+
+  it('keeps same-named repositories with distinct repoRoots in separate groups with disambiguated displayNames', () => {
+    const entries: WorktreeScanEntry[] = [
+      { path: '/work/b/app/.dsh/gitworktree/feat-2', repoRoot: '/work/b/app', repoName: 'app', branch: 'feat-2', source: 'project' },
+      { path: '/work/a/app/.dsh/gitworktree/feat-1', repoRoot: '/work/a/app', repoName: 'app', branch: 'feat-1', source: 'project' },
+    ]
+    const groups = groupScanEntries(entries)
+    expect(groups).toHaveLength(2)
+    expect(groups[0]).toEqual({
+      repoName: 'app',
+      repoRoot: '/work/a/app',
+      displayName: 'a/app',
+      source: 'project',
+      entries: [entries[1]],
+    })
+    expect(groups[1]).toEqual({
+      repoName: 'app',
+      repoRoot: '/work/b/app',
+      displayName: 'b/app',
+      source: 'project',
+      entries: [entries[0]],
+    })
+  })
+
+  it('expands parent directory segments until same-named repo displayNames are unique', () => {
+    const entries: WorktreeScanEntry[] = [
+      { path: '/x/team/app/.dsh/gitworktree/main', repoRoot: '/x/team/app', repoName: 'app', branch: 'main', source: 'project' },
+      { path: '/y/team/app/.dsh/gitworktree/dev', repoRoot: '/y/team/app', repoName: 'app', branch: 'dev', source: 'project' },
+    ]
+    const groups = groupScanEntries(entries)
+    expect(groups.map(group => group.displayName)).toEqual(['x/team/app', 'y/team/app'])
+    expect(groups.map(group => group.repoRoot)).toEqual(['/x/team/app', '/y/team/app'])
+  })
 })

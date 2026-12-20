@@ -23,6 +23,7 @@ import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 export const ROOT_FIELD = 'rootDir'
 export const KEEP_FIELD = 'keepWorktrees'
 export const COPY_FILES_FIELD = 'postCreateCopyFiles'
+export const POST_CREATE_COMMAND_FIELD = 'postCreateCommand'
 
 /**
  * Browser-safe relative-path check mirroring `src/copy-files.ts#isSafeRelativePath`.
@@ -51,6 +52,8 @@ export interface SectionValue {
   keepWorktrees?: number
   /** Post-create configuration files to copy when .worktreeinclude is absent. */
   postCreateCopyFiles?: string[]
+  /** Global shell command run inside newly created worktrees; empty/absent disables. */
+  postCreateCommand?: string
   /** Hide the official top-right new-worktree control in blank sessions; absent = on. */
   hideOfficialWorktreeEntry?: boolean
   /** Open worktrees by switching the session working directory under the parent repository workspace; absent = off. */
@@ -126,6 +129,8 @@ export interface CardState {
   postCreateCopyFilesText: string
   /** True when every non-empty line in `postCreateCopyFilesText` is a safe relative path. */
   postCreateCopyFilesValid: boolean
+  /** The post-create shell command text (effective value or live draft). */
+  postCreateCommandText: string
 }
 
 /** The form actions the card's slot entry injects. */
@@ -150,6 +155,8 @@ export interface CardActions {
   editKeepWorktrees: (text: string) => void
   /** Stage draft text for the post-create copy files field. */
   editPostCreateCopyFiles: (text: string) => void
+  /** Stage draft text for the global post-create command field. */
+  editPostCreateCommand: (text: string) => void
 }
 
 /**
@@ -164,6 +171,7 @@ export class CardForm {
   private readonly listeners = new Set<() => void>()
   private keepDraft: string | undefined
   private copyFilesDraft: string | undefined
+  private postCreateCommandDraft: string | undefined
   private saving = false
   private failed = false
   private switchFailed: SwitchField | null = null
@@ -195,9 +203,15 @@ export class CardForm {
       // callers that care — tests — can await settlement.
       save: () => this.save(),
       discard: () => {
-        if (this.keepDraft === undefined && this.copyFilesDraft === undefined && !this.failed) return
+        if (
+          this.keepDraft === undefined
+          && this.copyFilesDraft === undefined
+          && this.postCreateCommandDraft === undefined
+          && !this.failed
+        ) return
         this.keepDraft = undefined
         this.copyFilesDraft = undefined
+        this.postCreateCommandDraft = undefined
         this.failed = false
         this.publish()
       },
@@ -214,6 +228,11 @@ export class CardForm {
       },
       editPostCreateCopyFiles: (text) => {
         this.copyFilesDraft = text
+        this.failed = false
+        this.publish()
+      },
+      editPostCreateCommand: (text) => {
+        this.postCreateCommandDraft = text
         this.failed = false
         this.publish()
       },
@@ -252,6 +271,17 @@ export class CardForm {
     return this.copyFilesDraft ?? this.storedCopyFilesText()
   }
 
+  /** Serialized stored post-create command string. */
+  private storedPostCreateCommand(): string {
+    const value = this.scope.getSnapshot().value?.[POST_CREATE_COMMAND_FIELD]
+    return typeof value === 'string' ? value : ''
+  }
+
+  /** The post-create command text as user sees it: live draft, else stored value. */
+  private effectivePostCreateCommandText(): string {
+    return this.postCreateCommandDraft ?? this.storedPostCreateCommand()
+  }
+
   /**
    * Flip a write-through switch immediately, then persist.
    *
@@ -282,7 +312,14 @@ export class CardForm {
    * land keeps its draft so the user can correct it instead of retyping.
    */
   private async save(): Promise<void> {
-    if ((this.keepDraft === undefined && this.copyFilesDraft === undefined) || this.saving) return
+    if (
+      (
+        this.keepDraft === undefined
+        && this.copyFilesDraft === undefined
+        && this.postCreateCommandDraft === undefined
+      )
+      || this.saving
+    ) return
     let intendedKeep: number | undefined
     if (this.keepDraft !== undefined) {
       intendedKeep = this.parseKeep(this.keepDraft)
@@ -293,34 +330,48 @@ export class CardForm {
       intendedCopyFiles = this.parseCopyFiles(this.copyFilesDraft)
       if (!intendedCopyFiles.every(isSafeCopyRelativePath)) return
     }
+    const intendedCommand = this.postCreateCommandDraft === undefined
+      ? undefined
+      : this.postCreateCommandDraft.trim()
     this.saving = true
     this.failed = false
     this.publish()
     let landed = true
-    try {
-      if (intendedKeep !== undefined) {
+    if (intendedKeep !== undefined) {
+      let ok = false
+      try {
         await this.scope.set(KEEP_FIELD, intendedKeep)
-        if (this.userLayer()?.[KEEP_FIELD] !== intendedKeep) {
-          landed = false
-        }
+        ok = this.userLayer()?.[KEEP_FIELD] === intendedKeep
+      } catch (_settingsWriteFailure) {
+        ok = false
       }
-      if (intendedCopyFiles !== undefined) {
+      if (ok) this.keepDraft = undefined
+      else landed = false
+    }
+    if (intendedCopyFiles !== undefined) {
+      let ok = false
+      try {
         await this.scope.set(COPY_FILES_FIELD, intendedCopyFiles)
         const stored = this.userLayer()?.[COPY_FILES_FIELD]
-        if (
-          !Array.isArray(stored)
-          || stored.length !== intendedCopyFiles.length
-          || stored.some((item, index) => item !== intendedCopyFiles[index])
-        ) {
-          landed = false
-        }
+        ok = Array.isArray(stored)
+          && stored.length === intendedCopyFiles.length
+          && stored.every((item, index) => item === intendedCopyFiles[index])
+      } catch (_settingsWriteFailure) {
+        ok = false
       }
-    } catch (_settingsWriteFailure) {
-      landed = false
+      if (ok) this.copyFilesDraft = undefined
+      else landed = false
     }
-    if (landed) {
-      this.keepDraft = undefined
-      this.copyFilesDraft = undefined
+    if (intendedCommand !== undefined) {
+      let ok = false
+      try {
+        await this.scope.set(POST_CREATE_COMMAND_FIELD, intendedCommand)
+        ok = this.userLayer()?.[POST_CREATE_COMMAND_FIELD] === intendedCommand
+      } catch (_settingsWriteFailure) {
+        ok = false
+      }
+      if (ok) this.postCreateCommandDraft = undefined
+      else landed = false
     }
     this.saving = false
     this.failed = !landed
@@ -351,14 +402,17 @@ export class CardForm {
     const keepParsed = this.parseKeep(keepText)
     const copyFilesText = this.effectiveCopyFilesText()
     const copyFilesValid = this.parseCopyFiles(copyFilesText).every(isSafeCopyRelativePath)
+    const commandText = this.effectivePostCreateCommandText()
     const keepDirty = this.keepDraft !== undefined && this.keepDraft !== String(this.scope.getSnapshot().value?.[KEEP_FIELD] ?? 30)
     const copyFilesDirty = this.copyFilesDraft !== undefined && this.copyFilesDraft !== this.storedCopyFilesText()
+    const commandDirty = this.postCreateCommandDraft !== undefined
+      && this.postCreateCommandDraft.trim() !== this.storedPostCreateCommand().trim()
     return {
       available: snapshot.status === 'ready',
       writable: snapshot.writable,
       rootDir: this.effectiveRoot(),
       overridden: this.storedRoot(),
-      dirty: keepDirty || copyFilesDirty,
+      dirty: keepDirty || copyFilesDirty || commandDirty,
       saving: this.saving,
       failed: this.failed,
       fetchBeforeCreate: this.scope.getSnapshot().value?.fetchBeforeCreate ?? false,
@@ -372,6 +426,7 @@ export class CardForm {
       switchFailed: this.switchFailed,
       postCreateCopyFilesText: copyFilesText,
       postCreateCopyFilesValid: copyFilesValid,
+      postCreateCommandText: commandText,
     }
   }
 

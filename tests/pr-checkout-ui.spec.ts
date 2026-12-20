@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as React from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { closeWorktreeAction, getWorktreeAction } from '../src/client/action-bus.ts'
-import { requestPrCheckout, requestPrContext, requestPrResolve } from '../src/client/api.ts'
+import { closeWorktreeAction, getWorktreeAction, openCreateWorktree } from '../src/client/action-bus.ts'
+import { fetchStatus, requestInspectWorktree, requestPrCheckout, requestPrContext, requestPrResolve } from '../src/client/api.ts'
 import { CheckoutPrModal, filterPrCandidates, looksLikePrTarget, type CheckoutPrModalProps } from '../src/client/CheckoutPrModal.tsx'
 import { formatPrError } from '../src/client/pr-error.ts'
 import { ForgeCardCheckoutButton, ForgeDiffToolbarCheckoutButton } from '../src/client/ForgeIntegration.tsx'
+import { RemoveConfirmModal } from '../src/client/RemoveConfirmModal.tsx'
 import { SidebarWorktreeHover, SidebarWorktreeTrailing } from '../src/client/SidebarWorktreeBadge.tsx'
+import { WorktreeActionHost } from '../src/client/WorktreeActionHost.tsx'
+import { WorktreeManagerModal, type WorktreeManagerFace } from '../src/client/WorktreeManagerModal.tsx'
 import { createWorkspaceGitCache } from '../src/client/workspace-git-cache.ts'
 import type { PrCandidateItem, PrContextResult, PrResolveResult } from '../src/wire.ts'
 
@@ -88,14 +91,26 @@ vi.mock('../src/client/api.ts', () => ({
   requestPrContext: vi.fn(),
   requestPrResolve: vi.fn(),
   requestPrCheckout: vi.fn(),
+  fetchStatus: vi.fn(),
+  requestInspectWorktree: vi.fn(),
+  requestWorktree: vi.fn(),
+  requestWorktreeCutout: vi.fn(),
+  requestDeleteBranch: vi.fn(),
 }))
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   Button: 'button',
+  Checkbox: 'checkbox',
   Modal: 'modal',
   Tag: 'tag',
   Tooltip: 'tooltip',
   MenuItemButton: 'menuitem',
+  PathLabel: 'pathlabel',
   IconBranchOutlineRegular: 'svg',
+  IconCopyOutlineRegular: 'svg',
+  IconFolderCloseRegular: 'svg',
+  IconPlusOutlineRegular: 'svg',
+  IconRefreshOutlineRegular: 'svg',
+  IconRightUpOutlineRegular: 'svg',
   writeClipboard: vi.fn().mockResolvedValue(true),
 }))
 
@@ -118,6 +133,8 @@ beforeEach(() => {
   vi.mocked(requestPrContext).mockReset()
   vi.mocked(requestPrResolve).mockReset()
   vi.mocked(requestPrCheckout).mockReset()
+  vi.mocked(fetchStatus).mockReset()
+  vi.mocked(requestInspectWorktree).mockReset()
 })
 
 afterEach(() => {
@@ -262,7 +279,7 @@ describe('CheckoutPrModal', () => {
     // Clicking candidate #412 resolves it WITHOUT filtering out candidate #415, and skips redundant remote ls-remote.
     ;(optionButtons[0]!.props.onClick as () => void)()
     await hooks.flush(() => CheckoutPrModal(props))
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(350)
     tree = await hooks.flush(() => CheckoutPrModal(props))
     expect(requestPrResolve).toHaveBeenCalledWith(
       expect.objectContaining({ input: 'https://github.com/org/app/pull/412', verifyRemote: false }),
@@ -327,7 +344,7 @@ describe('CheckoutPrModal', () => {
     const input = nodes(tree).find(el => el.type === 'input' && el.props.type === 'text')!
     ;(input.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '42' } })
     tree = await hooks.flush(() => CheckoutPrModal(props))
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(350)
     await hooks.flush(() => CheckoutPrModal(props))
 
     expect(requestPrResolve).toHaveBeenCalledWith(
@@ -385,7 +402,7 @@ describe('CheckoutPrModal', () => {
       t,
     }
     let tree = await hooks.flush(() => CheckoutPrModal(props))
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(350)
     tree = await hooks.flush(() => CheckoutPrModal(props))
 
     const submitBtn = nodes(tree).find(el => el.type === 'button' && el.props.variant === 'primary')!
@@ -490,7 +507,7 @@ describe('CheckoutPrModal', () => {
     const input = () => nodes(tree).find(el => el.type === 'input' && el.props.type === 'text')!
     ;(input().props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '10' } })
     await hooks.flush(() => CheckoutPrModal(props))
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(350)
     tree = await hooks.flush(() => CheckoutPrModal(props))
 
     // Valid PR #10 renders merged tag and enables submit
@@ -503,7 +520,7 @@ describe('CheckoutPrModal', () => {
     expect(nodes(tree).some(el => el.type === 'dl')).toBe(false)
     expect(nodes(tree).find(el => el.type === 'button' && el.props.variant === 'primary')!.props.disabled).toBe(true)
 
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(350)
     await hooks.flush(() => CheckoutPrModal(props))
     finishSecondResolve({
       ok: false,
@@ -627,7 +644,7 @@ describe('CheckoutPrModal', () => {
       t,
     }
     let tree = await hooks.flush(() => CheckoutPrModal(inPlaceProps))
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(350)
     tree = await hooks.flush(() => CheckoutPrModal(inPlaceProps))
     const syncBtn = nodes(tree).find(el => el.type === 'button' && el.props.variant === 'primary')!
     ;(syncBtn.props.onClick as () => void)()
@@ -661,7 +678,7 @@ describe('CheckoutPrModal', () => {
       t,
     }
     tree = await hooks.flush(() => CheckoutPrModal(ruleAProps))
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(350)
     tree = await hooks.flush(() => CheckoutPrModal(ruleAProps))
     const openBtn = nodes(tree).find(el => el.type === 'button' && el.props.variant === 'primary')!
     ;(openBtn.props.onClick as () => void)()
@@ -885,7 +902,7 @@ describe('Forge slot integration & sidebar badge coexistence', () => {
       t,
     }
     let tree = await hooks.flush(() => CheckoutPrModal(props))
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(350)
     tree = await hooks.flush(() => CheckoutPrModal(props))
 
     // `!42` on an unrecognized self-hosted remote defaults provider picker to `gitlab`
@@ -895,7 +912,7 @@ describe('Forge slot integration & sidebar badge coexistence', () => {
     const providerSelect = nodes(tree).find(n => n.type === 'select' && n.props['aria-label'] === 'prModal.providerLabel')!
     ;(providerSelect.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'gitlab' } })
     tree = await hooks.flush(() => CheckoutPrModal(props))
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(350)
     tree = await hooks.flush(() => CheckoutPrModal(props))
     expect(vi.mocked(requestPrResolve).mock.calls.at(-1)?.[0]).toMatchObject({ remote: 'corp', provider: 'gitlab' })
 
@@ -903,7 +920,7 @@ describe('Forge slot integration & sidebar badge coexistence', () => {
     const remoteSelect = nodes(tree).find(n => n.type === 'select' && n.props['aria-label'] === 'prModal.remoteLabel')!
     ;(remoteSelect.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'origin' } })
     tree = await hooks.flush(() => CheckoutPrModal(props))
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(350)
     tree = await hooks.flush(() => CheckoutPrModal(props))
     const lastResolve = vi.mocked(requestPrResolve).mock.calls.at(-1)?.[0]
     expect(lastResolve?.remote).toBe('origin')
@@ -949,7 +966,7 @@ describe('Forge slot integration & sidebar badge coexistence', () => {
       t,
     }
     let tree = await hooks.flush(() => CheckoutPrModal(baseProps))
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(350)
     tree = await hooks.flush(() => CheckoutPrModal(baseProps))
     expect(vi.mocked(requestPrContext)).toHaveBeenCalledTimes(1)
 
@@ -963,7 +980,7 @@ describe('Forge slot integration & sidebar badge coexistence', () => {
     // Re-render with a fresh `t` callback reference -> must NOT re-fetch context or reset ifExists
     const t2: PropsLocale<'git-worktree'>['t'] = (key, params) => t(key, params)
     tree = await hooks.flush(() => CheckoutPrModal({ ...baseProps, t: t2 }))
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(350)
     tree = await hooks.flush(() => CheckoutPrModal({ ...baseProps, t: t2 }))
     expect(vi.mocked(requestPrContext)).toHaveBeenCalledTimes(1)
     expect(nodes(tree).filter(n => n.type === 'input' && n.props.type === 'radio')[1]!.props.checked).toBe(true)
@@ -1016,7 +1033,7 @@ describe('Forge slot integration & sidebar badge coexistence', () => {
       t,
     }
     let tree = await hooks.flush(() => CheckoutPrModal(props))
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(350)
     tree = await hooks.flush(() => CheckoutPrModal(props))
 
     const submit = nodes(tree).find(n => n.type === 'button' && n.props.children === 'prModal.submitCreate')!
@@ -1075,7 +1092,7 @@ describe('Forge slot integration & sidebar badge coexistence', () => {
       initialIfExists: 'update',
     }
     tree = await hooks.flush(() => CheckoutPrModal(updateProps))
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(350)
     tree = await hooks.flush(() => CheckoutPrModal(updateProps))
 
     const updateBtn = nodes(tree).find(n => n.type === 'button' && n.props.children === 'prModal.submitUpdate')!
@@ -1094,5 +1111,247 @@ describe('Forge slot integration & sidebar badge coexistence', () => {
       }),
       { reuseBlankSessionId: 's-main-blank', repoRoot: '/code/app' },
     )
+  })
+
+  it('refuses close and disables cancel during non-interruptible armPrDeferred/adoptWorktree phases and swallows prune rejections', async () => {
+    vi.useFakeTimers()
+    vi.mocked(requestPrContext).mockResolvedValue({
+      ok: true,
+      repoRoot: '/code/app',
+      repoName: 'app',
+      remotes: [
+        { name: 'origin', url: 'https://github.com/org/app.git', provider: 'github', host: 'github.com', owner: 'org', repo: 'app' },
+      ],
+      defaultRemote: 'origin',
+      forge: { available: false, readiness: 'unavailable' },
+      candidates: [],
+    })
+    vi.mocked(requestPrResolve).mockResolvedValue({
+      ok: true,
+      provider: 'github',
+      number: 77,
+      remote: 'origin',
+      refSpec: 'refs/pull/77/head',
+      localBranch: 'github-pr-77',
+      targetPath: '/code/app/.dsh/gitworktree/github-pr-77',
+      canonicalUrl: 'https://github.com/org/app/pull/77',
+      existingBranch: false,
+    })
+
+    // Phase 1: deferred arming (abortRef.current is null while busy)
+    let resolveArm!: () => void
+    const armDeferredWorktree = vi.fn(() => new Promise<void>((resolve) => { resolveArm = resolve }))
+    const onClose = vi.fn()
+    const deferProps: CheckoutPrModalProps = {
+      repoPath: '/code/app',
+      repoName: 'app',
+      initialInput: '77',
+      forgeTrackAvailable: false,
+      adoptWorktree: vi.fn(async () => {}),
+      isSwitchSessionDirectory: () => true,
+      armDeferredWorktree,
+      onCreated: vi.fn(),
+      onClose,
+      t,
+    }
+    let tree = await hooks.flush(() => CheckoutPrModal(deferProps))
+    await vi.advanceTimersByTimeAsync(350)
+    tree = await hooks.flush(() => CheckoutPrModal(deferProps))
+    const submitBtn = nodes(tree).find(n => n.type === 'button' && n.props.variant === 'primary')!
+    ;(submitBtn.props.onClick as () => void)()
+    tree = await hooks.flush(() => CheckoutPrModal(deferProps))
+
+    const modal = nodes(tree).find(n => n.type === 'modal')!
+    const cancelBtn = nodes(tree).find(n => n.type === 'button' && n.props.children === 'cancel')!
+    expect(cancelBtn.props.disabled).toBe(true)
+    ;(modal.props.onClose as () => void)()
+    ;(cancelBtn.props.onClick as () => void)()
+    expect(onClose).not.toHaveBeenCalled()
+
+    resolveArm()
+    await hooks.flush(() => CheckoutPrModal(deferProps))
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    // Phase 2: adoptWorktree finalizing after requestPrCheckout resolved + pruneWorktrees rejection swallowed
+    hooks.unmount()
+    onClose.mockClear()
+    vi.mocked(requestPrCheckout).mockResolvedValue({
+      ok: true,
+      path: '/code/app/.dsh/gitworktree/github-pr-77',
+      created: true,
+      branch: 'github-pr-77',
+      provider: 'github',
+      number: 77,
+      canonicalUrl: 'https://github.com/org/app/pull/77',
+    })
+    let resolveAdopt!: () => void
+    const adoptWorktree = vi.fn(() => new Promise<void>((resolve) => { resolveAdopt = resolve }))
+    const pruneWorktrees = vi.fn().mockRejectedValue(new Error('prune boom'))
+    const adoptProps: CheckoutPrModalProps = {
+      repoPath: '/code/app',
+      repoName: 'app',
+      initialInput: '77',
+      forgeTrackAvailable: false,
+      adoptWorktree,
+      pruneWorktrees,
+      onCreated: vi.fn(),
+      onClose,
+      t,
+    }
+    tree = await hooks.flush(() => CheckoutPrModal(adoptProps))
+    await vi.advanceTimersByTimeAsync(350)
+    tree = await hooks.flush(() => CheckoutPrModal(adoptProps))
+    ;(nodes(tree).find(n => n.type === 'button' && n.props.variant === 'primary')!.props.onClick as () => void)()
+    tree = await hooks.flush(() => CheckoutPrModal(adoptProps))
+
+    const adoptModal = nodes(tree).find(n => n.type === 'modal')!
+    const adoptCancel = nodes(tree).find(n => n.type === 'button' && n.props.children === 'cancel')!
+    expect(adoptCancel.props.disabled).toBe(true)
+    ;(adoptModal.props.onClose as () => void)()
+    expect(onClose).not.toHaveBeenCalled()
+
+    resolveAdopt()
+    await hooks.flush(() => CheckoutPrModal(adoptProps))
+    expect(pruneWorktrees).toHaveBeenCalledWith('/code/app/.dsh/gitworktree/github-pr-77')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('RemoveConfirmModal, WorktreeManagerModal & CreateWorktreeModal guards', () => {
+  it('disables confirm button in RemoveConfirmModal while git worktree inspect is still pending', () => {
+    const base = {
+      open: true,
+      kind: 'git' as const,
+      path: '/code/app/.dsh/gitworktree/feat',
+      branch: 'feat',
+      archiveCount: 0,
+      removing: false,
+      removeError: null,
+      onConfirm: vi.fn(),
+      onClose: vi.fn(),
+      t,
+    }
+    const pendingTree = RemoveConfirmModal({ ...base, inspect: undefined, inspectError: null })
+    const pendingConfirm = nodes(pendingTree).find(n => n.type === 'button' && n.props.children === 'worktreeRemove.menu')!
+    expect(pendingConfirm.props.disabled).toBe(true)
+
+    const readyTree = RemoveConfirmModal({ ...base, inspect: { dirty: 0, ahead: 0 }, inspectError: null })
+    const readyConfirm = nodes(readyTree).find(n => n.type === 'button' && n.props.children === 'worktreeRemove.menu')!
+    expect(readyConfirm.props.disabled).toBe(false)
+
+    const errorTree = RemoveConfirmModal({ ...base, inspect: null, inspectError: 'inspect failed' })
+    const errorConfirm = nodes(errorTree).find(n => n.type === 'button' && n.props.children === 'worktreeRemove.menu')!
+    expect(errorConfirm.props.disabled).toBe(false)
+
+    const orphanTree = RemoveConfirmModal({ ...base, kind: 'orphan', inspect: undefined, inspectError: null })
+    const orphanConfirm = nodes(orphanTree).find(n => n.type === 'button' && n.props.children === 'manager.purgeMenu')!
+    expect(orphanConfirm.props.disabled).toBe(false)
+  })
+
+  it('tracks live running state in WorktreeManagerModal and passes running + inspectError to RemoveConfirmModal', async () => {
+    let isRunning = false
+    const listeners = new Set<() => void>()
+    const face: WorktreeManagerFace = {
+      listWorktrees: vi.fn().mockResolvedValue({
+        worktrees: [
+          { path: '/code/app/.dsh/gitworktree/feat', repoRoot: '/code/app', repoName: 'app', branch: 'feat', source: 'project' },
+          { path: '/code/app/.dsh/gitworktree/broken', repoRoot: '/code/app', repoName: 'app', branch: 'broken', source: 'project' },
+        ],
+        legacyRoot: '/legacy',
+        legacyRootExists: false,
+      }),
+      describeStorage: vi.fn().mockResolvedValue({ legacyRoot: '/legacy', legacyRootExists: false }),
+      inspectWorktree: vi.fn(async (path: string) => {
+        if (path.endsWith('/broken')) throw new Error('git status failed')
+        return { dirty: 0, ahead: 0 }
+      }),
+      workspaces: () => [{ workspaceId: 'ws-1', path: '/code/app/.dsh/gitworktree/feat', sessionIds: ['s-1'] }],
+      sessionById: (id: string) => (id === 's-1' ? { running: isRunning, blank: false, updatedAt: 1 } : undefined),
+      archivedSessionIds: () => [],
+      removeWorktree: vi.fn().mockResolvedValue(undefined),
+      probeDirectories: vi.fn().mockResolvedValue({ exists: {} }),
+      purgeDirectory: vi.fn().mockResolvedValue(undefined),
+      archiveSession: vi.fn().mockResolvedValue(undefined),
+      deleteWorkspace: vi.fn().mockResolvedValue(undefined),
+      subscribe: (listener) => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+    }
+
+    const render = () => WorktreeManagerModal({ open: true, onClose: vi.fn(), face, t })
+    let tree = await hooks.flush(render)
+
+    // Initially idle -> row remove button enabled
+    const featRemove = () => nodes(tree).find(n => n.type === 'button' && n.props['aria-label'] === 'manager.removeAria:{"path":"/code/app/.dsh/gitworktree/feat"}')!
+    expect(featRemove().props.disabled).toBe(false)
+
+    // Open confirm modal for broken worktree -> inspectError passed so confirm button is not stuck disabled
+    const brokenRemove = nodes(tree).find(n => n.type === 'button' && n.props['aria-label'] === 'manager.removeAria:{"path":"/code/app/.dsh/gitworktree/broken"}')!
+    ;(brokenRemove.props.onClick as () => void)()
+    tree = await hooks.flush(render)
+    const brokenConfirmEl = nodes(tree).find(n => n.type === RemoveConfirmModal)!
+    expect(brokenConfirmEl.props.open).toBe(true)
+    expect(brokenConfirmEl.props.inspect).toBeUndefined()
+    expect(brokenConfirmEl.props.inspectError).toBe('git status failed')
+    ;(brokenConfirmEl.props.onClose as () => void)()
+    tree = await hooks.flush(render)
+
+    // Open confirm modal for feat while idle, then flip running -> true and emit subscription update
+    ;(featRemove().props.onClick as () => void)()
+    tree = await hooks.flush(render)
+    expect(nodes(tree).find(n => n.type === RemoveConfirmModal)!.props.running).toBe(false)
+
+    isRunning = true
+    for (const listener of listeners) listener()
+    tree = await hooks.flush(render)
+
+    expect(featRemove().props.disabled).toBe(true)
+    const featConfirmEl = nodes(tree).find(n => n.type === RemoveConfirmModal)!
+    expect(featConfirmEl.props.open).toBe(true)
+    expect(featConfirmEl.props.running).toBe(true)
+  })
+
+  it('preserves CreateWorktreeModal search query when t reference changes on locale switch', async () => {
+    vi.mocked(fetchStatus).mockResolvedValue({
+      ok: true,
+      repo: true,
+      repoRoot: '/code/app',
+      currentBranch: 'main',
+      branches: [
+        { kind: 'local', name: 'main' },
+        { kind: 'local', name: 'feat/search-me' },
+      ],
+      worktrees: [{ path: '/code/app', branch: 'main', main: true }],
+    } as Awaited<ReturnType<typeof fetchStatus>>)
+
+    openCreateWorktree('/code/app', 'app')
+    const manager = {} as WorktreeManagerFace
+    const baseProps = {
+      manager,
+      adoptWorktree: vi.fn().mockResolvedValue(undefined),
+      describeWorktreeRemoval: () => ({ running: false, archiveCount: 0 }),
+      removeWorktree: vi.fn().mockResolvedValue(undefined),
+      onWorktreeCreated: vi.fn(),
+      onWorktreeRemoved: vi.fn(),
+      t,
+    }
+
+    const hostEl = WorktreeActionHost(baseProps) as React.ReactElement<Record<string, unknown>>
+    const CreateModal = hostEl.type as (props: Record<string, unknown>) => React.ReactNode
+    const createProps = hostEl.props
+
+    let tree = await hooks.flush(() => CreateModal(createProps))
+    expect(fetchStatus).toHaveBeenCalledTimes(1)
+    const searchInput = () => nodes(tree).find(n => n.type === 'input' && n.props.type === 'text')!
+    ;(searchInput().props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'search-me' } })
+    tree = await hooks.flush(() => CreateModal(createProps))
+    expect(searchInput().props.value).toBe('search-me')
+
+    // Re-render with a fresh `t` callback reference -> must NOT re-fetch status or wipe search query
+    const t2: PropsLocale<'git-worktree'>['t'] = (key, params) => t(key, params)
+    tree = await hooks.flush(() => CreateModal({ ...createProps, t: t2 }))
+    expect(fetchStatus).toHaveBeenCalledTimes(1)
+    expect(searchInput().props.value).toBe('search-me')
   })
 })

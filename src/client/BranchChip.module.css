@@ -196,6 +196,59 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+.popCheckboxRow {
+  padding: 6px 2px 0;
+  border-top: 0.5px solid var(--dsw-alias-border-l4);
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.mergeModalBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mergeTargetCard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.mergeArrowRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.mergeArrowSep {
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 400;
+}
+
+.mergeDangerButton {
+  color: var(--dsw-alias-state-error-primary);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 42%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+}
+
+@media (hover: hover) {
+  .mergeDangerButton:hover:not(:disabled) {
+    border-color: var(--dsw-alias-state-error-primary);
+    background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 18%, transparent);
+  }
+}
+
 .popActions {
   display: flex;
   gap: 6px;

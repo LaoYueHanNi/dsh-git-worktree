@@ -219,6 +219,94 @@ describe('resolveLinkedWorktree & attachLinkedWorktreeGitGrants', () => {
     await winFake.emitCreated(agent)
     expect(winFake.registered.get(session) ?? []).toEqual([])
   })
+
+  it('guards against out-of-order concurrent reads using per-session epoch and normalizes path comparisons', async () => {
+    const { repo, gitDir, wtDir } = await createLinkedWorktreeFixture()
+    const session = {}
+    const agent = { session }
+    const cwds = new WeakMap<object, string>([[session, repo]])
+    const fake = createFakeHost(cwds)
+
+    let markEnteredFirstStat!: () => void
+    const enteredFirstStat = new Promise<void>((res) => { markEnteredFirstStat = res })
+    let releaseFirstStat!: () => void
+    const firstStatGate = new Promise<void>((res) => { releaseFirstStat = res })
+    let blockedOnce = false
+    let registerCalls = 0
+    const origStat = fake.host.fs.stat.bind(fake.host.fs)
+    const origRegister = fake.host.sandboxPolicy.registerWritableRoot.bind(fake.host.sandboxPolicy)
+
+    fake.host.fs.stat = async (target, signal) => {
+      if (!blockedOnce && resolve(target) === resolve(repo)) {
+        blockedOnce = true
+        markEnteredFirstStat()
+        await firstStatGate
+      }
+      return await origStat(target, signal)
+    }
+    fake.host.sandboxPolicy.registerWritableRoot = (s, dir) => {
+      registerCalls += 1
+      return origRegister(s, dir)
+    }
+
+    attachLinkedWorktreeGitGrants(fake.host, 'darwin')
+
+    // Start slow read for main checkout, then immediately switch to linked worktree.
+    const slowRepoRead = fake.emitAccess(agent, repo)
+    await enteredFirstStat
+    cwds.set(session, wtDir)
+    await fake.emitAccess(agent, `${wtDir}/`)
+    expect(fake.registered.get(session)).toEqual([gitDir])
+    expect(registerCalls).toBe(1)
+
+    // Completing the stale read must not revoke the newer linked-worktree grant.
+    releaseFirstStat()
+    await slowRepoRead
+    expect(fake.registered.get(session)).toEqual([gitDir])
+
+    // Equivalent unnormalized path must reuse the existing grant without re-registering.
+    await fake.emitAccess(agent, join(wtDir, '.'))
+    expect(registerCalls).toBe(1)
+
+    await fake.disposeAll()
+    expect(fake.registered.get(session)).toEqual([])
+  })
+
+  it('invalidates in-flight read when workspace-root/change arrives before fs resolution finishes', async () => {
+    const { repo, wtDir } = await createLinkedWorktreeFixture()
+    const session = {}
+    const agent = { session }
+    const cwds = new WeakMap<object, string>([[session, wtDir]])
+    const fake = createFakeHost(cwds)
+
+    let markEnteredStat!: () => void
+    const enteredStat = new Promise<void>((res) => { markEnteredStat = res })
+    let releaseStat!: () => void
+    const gate = new Promise<void>((res) => { releaseStat = res })
+    const origStat = fake.host.fs.stat.bind(fake.host.fs)
+    fake.host.fs.stat = async (target, signal) => {
+      if (resolve(target) === resolve(wtDir)) {
+        markEnteredStat()
+        await gate
+      }
+      return await origStat(target, signal)
+    }
+
+    attachLinkedWorktreeGitGrants(fake.host, 'darwin')
+    const inFlight = fake.emitAccess(agent, wtDir)
+    await enteredStat
+
+    // Session switches back to repo before the linked-worktree inspection returns.
+    cwds.set(session, repo)
+    fake.emitSessionEvent(session, { type: 'workspace-root/change', data: { cwd: repo } })
+
+    // Even if cwd happens to point back later, the superseded read epoch stays dead.
+    cwds.set(session, wtDir)
+    releaseStat()
+    await inFlight
+    expect(fake.registered.get(session) ?? []).toEqual([])
+    await fake.disposeAll()
+  })
 })
 
 describe('Windows linked-worktree sandbox restriction probe', () => {

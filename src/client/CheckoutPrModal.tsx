@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Modal, Tag, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Checkbox, Modal, Tag, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   DeferredWorktreeSpec,
@@ -126,6 +126,7 @@ export function CheckoutPrModal({
   const [remote, setRemote] = useState<string>('')
   const [providerOverride, setProviderOverride] = useState<PrProviderKind | ''>('')
   const [filter, setFilter] = useState<FilterKind>('all')
+  const [activeCandidateIndex, setActiveCandidateIndex] = useState<number>(-1)
   const [resolved, setResolved] = useState<PrResolveResult | null>(null)
   const [resolving, setResolving] = useState(false)
   const [resolveError, setResolveError] = useState<string | null>(null)
@@ -133,12 +134,14 @@ export function CheckoutPrModal({
   const [divergedPrompt, setDivergedPrompt] = useState(false)
   const [autoTrack, setAutoTrack] = useState(true)
   const [busy, setBusy] = useState(false)
+  const [finalizing, setFinalizing] = useState(false)
   const [busyMode, setBusyMode] = useState<'create' | 'open' | 'update'>('create')
   const [stageText, setStageText] = useState<string | null>(null)
   const [progressPercent, setProgressPercent] = useState<number | null>(null)
   const [progressLog, setProgressLog] = useState<string | null>(null)
   const [checkoutError, setCheckoutError] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const candidateListRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
   const remoteSwitchAbortRef = useRef<AbortController | null>(null)
   const resolvedTargetKeyRef = useRef<string | null>(null)
@@ -206,6 +209,15 @@ export function CheckoutPrModal({
     ? (providerOverride || defaultPickerProvider)
     : undefined
 
+  const visibleCandidates = useMemo(
+    () => filterPrCandidates(context?.candidates ?? [], filter, query),
+    [context, filter, query],
+  )
+
+  useEffect(() => {
+    setActiveCandidateIndex(-1)
+  }, [query, filter, remote, context])
+
   useEffect(() => {
     if (context === null || context.remotes.length === 0) return
     if (effectiveInput === '') {
@@ -216,8 +228,10 @@ export function CheckoutPrModal({
       setDivergedPrompt(false)
       return
     }
-    // When Forge candidates are visible, plain text words act as live list filters instead of erroring `/pr-resolve`.
-    if (selectedCandidate === null && hasCandidateList && !looksLikePrTarget(effectiveInput)) {
+    // When Forge candidates are visible, plain text words act as live list filters
+    // unless the input looks like a URL/path (contains '/' or '.') with zero candidate matches.
+    const looksLikeBrokenRef = (effectiveInput.includes('/') || effectiveInput.includes('.')) && visibleCandidates.length === 0
+    if (selectedCandidate === null && hasCandidateList && !looksLikePrTarget(effectiveInput) && !looksLikeBrokenRef) {
       resolvedTargetKeyRef.current = null
       setResolved(null)
       setResolveError(null)
@@ -253,12 +267,12 @@ export function CheckoutPrModal({
           setIfExists(initialIfExists ?? 'reuse')
         }
       })
-    }, 180)
+    }, 320)
     return () => {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [context, repoPath, effectiveInput, effectiveRemote, effectiveProvider, selectedCandidate, hasCandidateList, initialIfExists])
+  }, [context, repoPath, effectiveInput, effectiveRemote, effectiveProvider, selectedCandidate, hasCandidateList, visibleCandidates.length, initialIfExists])
 
   const counts = useMemo(() => {
     const map: Record<FilterKind, number> = {
@@ -270,11 +284,6 @@ export function CheckoutPrModal({
     for (const item of context?.candidates ?? []) map[item.filter] += 1
     return map
   }, [context])
-
-  const visibleCandidates = useMemo(
-    () => filterPrCandidates(context?.candidates ?? [], filter, query),
-    [context, filter, query],
-  )
 
   const matchedCandidate = useMemo(() => {
     if (resolved === null) return selectedCandidate
@@ -312,16 +321,20 @@ export function CheckoutPrModal({
       setSwitchingRemote(false)
       if (!result.ok) {
         const message = formatPrError(result.error, result.code, result.params, tRef.current)
-        setContext(prev => (prev === null
-          ? null
-          : {
+        let shownInBanner = false
+        setContext(prev => {
+          if (prev === null) return null
+          if (prev.forge.available) {
+            shownInBanner = true
+            return {
               ...prev,
               candidates: [],
-              forge: prev.forge.available
-                ? { available: true, readiness: 'unavailable', message }
-                : prev.forge,
-            }))
-        setCheckoutError(message)
+              forge: { available: true, readiness: 'unavailable', message },
+            }
+          }
+          return { ...prev, candidates: [] }
+        })
+        if (!shownInBanner) setCheckoutError(message)
         return
       }
       setContext(result)
@@ -335,8 +348,8 @@ export function CheckoutPrModal({
     if (busy) {
       if (abortRef.current !== null) {
         abortRef.current.abort()
-        return
       }
+      return
     }
     onClose()
   }
@@ -376,14 +389,17 @@ export function CheckoutPrModal({
 
     if (shouldDeferAfterAction && (resolved.existingWorktreePath === undefined || effectiveMode === 'reuse')) {
       setBusy(true)
+      setFinalizing(true)
       setBusyMode(effectiveMode === 'reuse' ? 'open' : 'create')
       setCheckoutError(null)
       setDivergedPrompt(false)
       void armPrDeferred(effectiveMode, resolved.canonicalUrl).then(
         () => {
+          setFinalizing(false)
           onClose()
         },
         (reason: unknown) => {
+          setFinalizing(false)
           setBusy(false)
           setCheckoutError(reason instanceof Error ? reason.message : String(reason))
         },
@@ -436,6 +452,7 @@ export function CheckoutPrModal({
           return
         }
         if (!result.ok) {
+          setFinalizing(false)
           setBusy(false)
           if (result.code === 'worktree_diverged') {
             setDivergedPrompt(true)
@@ -444,6 +461,7 @@ export function CheckoutPrModal({
           setCheckoutError(formatPrError(result.error, result.code, result.params, tRef.current))
           return
         }
+        setFinalizing(true)
         try {
           onCreated(result.path)
           if (alreadyInTargetWorktree && !result.created) {
@@ -475,16 +493,19 @@ export function CheckoutPrModal({
               if (report === undefined) return
               if (report.removed.length > 0) emitToast(t('pruneDone', { n: report.removed.length }))
               if (report.failed.length > 0) emitToast(t('pruneFailed', { n: report.failed.length }))
-            })
+            }).catch(() => {})
           }
+          setFinalizing(false)
           onClose()
         } catch (reason: unknown) {
+          setFinalizing(false)
           setBusy(false)
           setCheckoutError(reason instanceof Error ? reason.message : String(reason))
         }
       },
       (reason: unknown) => {
         abortRef.current = null
+        setFinalizing(false)
         setBusy(false)
         setCheckoutError(reason instanceof Error ? reason.message : String(reason))
       },
@@ -525,28 +546,28 @@ export function CheckoutPrModal({
   const previewChecks = matchedCandidate === null ? null : matchedCandidate.checksRollup
   const previewCi = previewChecks === null ? null : ciText(previewChecks, t)
 
+  const nonInterruptible = busy && (finalizing || abortRef.current === null)
+
   return (
     <Modal
       open
-      onClose={handleClose}
+      onClose={nonInterruptible ? () => {} : handleClose}
       closeLabel={t('close')}
       title={t('prModal.title', { repo: repoName })}
       className={css.dialog ?? ''}
       footer={(
         <div className={css.footerWrap}>
           {forgeTrackAvailable && (
-            <label className={css.radioLabel}>
-              <input
-                type="checkbox"
-                checked={autoTrack}
-                disabled={busy}
-                onChange={(event) => { setAutoTrack(event.target.checked) }}
-              />
-              <span>{t('prModal.autoTrack')}</span>
-            </label>
+            <Checkbox
+              className={css.autoTrackCheckbox}
+              checked={autoTrack}
+              disabled={busy}
+              label={t('prModal.autoTrack')}
+              onChange={setAutoTrack}
+            />
           )}
           <div className={css.footerButtons}>
-            <Button variant="outline" onClick={handleClose}>{t('cancel')}</Button>
+            <Button variant="outline" disabled={nonInterruptible} onClick={handleClose}>{t('cancel')}</Button>
             <Button
               variant="primary"
               disabled={!canSubmit}
@@ -623,9 +644,39 @@ export function CheckoutPrModal({
                   setDivergedPrompt(false)
                 }}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.nativeEvent.isComposing && canSubmit) {
+                  if (event.nativeEvent.isComposing) return
+                  if (forgeReady && visibleCandidates.length > 0 && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
                     event.preventDefault()
-                    executeCheckout()
+                    setActiveCandidateIndex((prev) => {
+                      const next = event.key === 'ArrowDown'
+                        ? (prev + 1) % visibleCandidates.length
+                        : (prev <= 0 ? visibleCandidates.length - 1 : prev - 1)
+                      const row = candidateListRef.current?.querySelectorAll<HTMLButtonElement>('button[role="option"]')[next]
+                      row?.scrollIntoView({ block: 'nearest' })
+                      return next
+                    })
+                    return
+                  }
+                  if (event.key === 'Enter') {
+                    if (activeCandidateIndex >= 0 && activeCandidateIndex < visibleCandidates.length) {
+                      const picked = visibleCandidates[activeCandidateIndex]
+                      if (picked !== undefined && (selectedCandidate?.number !== picked.number || selectedCandidate?.remote !== picked.remote || selectedCandidate?.provider !== picked.provider)) {
+                        event.preventDefault()
+                        remoteSwitchAbortRef.current?.abort()
+                        remoteSwitchAbortRef.current = null
+                        setSwitchingRemote(false)
+                        setSelectedCandidate(picked)
+                        setRemote(picked.remote)
+                        setProviderOverride('')
+                        setCheckoutError(null)
+                        setDivergedPrompt(false)
+                        return
+                      }
+                    }
+                    if (canSubmit) {
+                      event.preventDefault()
+                      executeCheckout()
+                    }
                   }
                 }}
               />
@@ -658,6 +709,8 @@ export function CheckoutPrModal({
                 >
                   <option value="github">{t('prModal.providerGithub')}</option>
                   <option value="gitlab">{t('prModal.providerGitlab')}</option>
+                  <option value="gitea">{t('prModal.providerGitea')}</option>
+                  <option value="gitee">{t('prModal.providerGitee')}</option>
                 </select>
               )}
             </div>
@@ -699,29 +752,31 @@ export function CheckoutPrModal({
                   </button>
                 </div>
 
-                <div className={css.candidateList} role="listbox">
+                <div ref={candidateListRef} className={css.candidateList} role="listbox">
                   {visibleCandidates.length === 0 ? (
                     <div className={css.emptyList}>
                       {counts.all === 0 ? t('prModal.emptyRepoCandidates') : t('prModal.noCandidates')}
                     </div>
-                  ) : visibleCandidates.map((item) => {
+                  ) : visibleCandidates.map((item, idx) => {
                     const trimmedQuery = query.trim()
                     const normalizedNum = trimmedQuery.replace(/^[#!]/, '')
                     const selected = (selectedCandidate !== null && selectedCandidate.provider === item.provider && selectedCandidate.number === item.number && selectedCandidate.remote === item.remote)
                       || (selectedCandidate === null && item.remote === remote && (trimmedQuery === item.url || normalizedNum === String(item.number)))
+                    const active = idx === activeCandidateIndex
                     const checks = ciText(item.checksRollup, t)
                     return (
                       <button
                         key={`${item.provider}:${item.number}`}
                         type="button"
                         role="option"
-                        aria-selected={selected}
+                        aria-selected={selected || active}
                         disabled={busy}
-                        className={selected ? `${css.candidateRow} ${css.candidateRowSelected}` : css.candidateRow}
+                        className={selected || active ? `${css.candidateRow} ${css.candidateRowSelected}` : css.candidateRow}
                         onClick={() => {
                           remoteSwitchAbortRef.current?.abort()
                           remoteSwitchAbortRef.current = null
                           setSwitchingRemote(false)
+                          setActiveCandidateIndex(idx)
                           setSelectedCandidate(item)
                           setRemote(item.remote)
                           setProviderOverride('')

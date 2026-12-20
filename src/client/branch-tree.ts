@@ -120,34 +120,35 @@ export function groupRows(rows: readonly BranchRow[]): BranchGroups {
  * @returns the root level, sorted folders-first and totalled.
  */
 export function buildTree(rows: readonly BranchRow[]): TreeNode[] {
-  /** Mutable builder node — same shape as TreeNode but built incrementally
-   * (find-by-segment walks), sorted and totalled at the end. */
   interface M {
     segment: string
     path: string
     depth: number
     leaf: BranchRow | null
     children: M[]
+    bySegment: Map<string, M>
     total: number
   }
   const root: M[] = []
-  const find = (level: M[], segment: string): M | undefined =>
-    level.find(n => n.segment === segment)
+  const rootMap = new Map<string, M>()
   for (const row of rows) {
     const segs = row.name.split('/').filter(s => s !== '')
     let level = root
+    let levelMap = rootMap
     let path = ''
     for (let i = 0; i < segs.length; i += 1) {
       const seg = segs[i]
       if (seg === undefined) break
       path = path === '' ? seg : `${path}/${seg}`
-      let node = find(level, seg)
+      let node = levelMap.get(seg)
       if (node === undefined) {
-        node = { segment: seg, path, depth: i, leaf: null, children: [], total: 0 }
+        node = { segment: seg, path, depth: i, leaf: null, children: [], bySegment: new Map(), total: 0 }
         level.push(node)
+        levelMap.set(seg, node)
       }
       if (i === segs.length - 1) node.leaf = row
       level = node.children
+      levelMap = node.bySegment
     }
   }
   const finish = (nodes: M[]): void => {

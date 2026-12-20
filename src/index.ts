@@ -19,14 +19,14 @@ import { childProcessExec } from './git.js'
 import { isForgeServiceLike, type ForgeServiceLike } from './pr.js'
 import { attachLinkedWorktreeGitGrants, isSandboxGitGrantHostLike, isWindowsWorktreeSandboxWriteRestricted, type SandboxPolicyLike } from './sandbox-git-grant.js'
 import {
-  executeCreateWorktree, handleArmDeferredWorktree, handleCreateBranch, handleCreateWorktree, handleDeferredWorktreeAction, handleDeleteBranch, handleEnsureDirectory, handleFetch, handleGetDeferredWorktree, handleGroupWorktrees, handleHead, handleInspectWorktree, handlePathExists, handlePrCheckout, handlePrContext, handlePrResolve, handlePush, handlePushPlan, handlePushPreview, handlePurgeDirectory, handleRemoveWorktree, handleRenameBranch, handleSetSessionDirectory, handleStatus, handleSwitch, handleUpdate, handleWorktreesAll,
+  executeCreateWorktree, handleArmDeferredWorktree, handleCreateBranch, handleCreateWorktree, handleDeferredWorktreeAction, handleDeleteBranch, handleEnsureDirectory, handleFetch, handleGetDeferredWorktree, handleGroupWorktrees, handleHead, handleInspectWorktree, handleMergeCleanup, handlePathExists, handlePrCheckout, handlePrContext, handlePrResolve, handlePush, handlePushPlan, handlePushPreview, handlePurgeDirectory, handleRemoveWorktree, handleRenameBranch, handleRestoreBranch, handleSetSessionDirectory, handleStatus, handleSwitch, handleUpdate, handleWorktreesAll,
   type RouteDeps, type RouteLive, type RouteOutcome,
 } from './routes.js'
 import { validateRootDir } from './settings.js'
 import { handleAuthors, handleHistory, handleCommit } from './routes.js'
 import { ROUTE_AUTHORS, ROUTE_HISTORY, ROUTE_COMMIT } from './wire.js'
 import { streamRoute } from './stream.js'
-import { ROUTE_BRANCH, ROUTE_BRANCH_DELETE, ROUTE_BRANCH_RENAME, ROUTE_DEFERRED, ROUTE_DEFERRED_ACTION, ROUTE_DEFERRED_ARM, ROUTE_DEFERRED_EVENTS, ROUTE_ENSURE_DIRECTORY, ROUTE_EXISTS, ROUTE_FETCH, ROUTE_GROUP, ROUTE_HEAD, ROUTE_INSPECT, ROUTE_PR_CHECKOUT, ROUTE_PR_CONTEXT, ROUTE_PR_RESOLVE, ROUTE_PUSH, ROUTE_PUSH_PLAN, ROUTE_PUSH_PREVIEW, ROUTE_PURGE, ROUTE_REMOVE, ROUTE_SESSION_CWD, ROUTE_STATUS, ROUTE_SWITCH, ROUTE_UPDATE, ROUTE_WORKTREE, ROUTE_WORKTREES_ALL } from './wire.js'
+import { ROUTE_BRANCH, ROUTE_BRANCH_DELETE, ROUTE_BRANCH_RENAME, ROUTE_BRANCH_RESTORE, ROUTE_DEFERRED, ROUTE_DEFERRED_ACTION, ROUTE_DEFERRED_ARM, ROUTE_DEFERRED_EVENTS, ROUTE_ENSURE_DIRECTORY, ROUTE_EXISTS, ROUTE_FETCH, ROUTE_GROUP, ROUTE_HEAD, ROUTE_INSPECT, ROUTE_MERGE_CLEANUP, ROUTE_PR_CHECKOUT, ROUTE_PR_CONTEXT, ROUTE_PR_RESOLVE, ROUTE_PUSH, ROUTE_PUSH_PLAN, ROUTE_PUSH_PREVIEW, ROUTE_PURGE, ROUTE_REMOVE, ROUTE_SESSION_CWD, ROUTE_STATUS, ROUTE_SWITCH, ROUTE_UPDATE, ROUTE_WORKTREE, ROUTE_WORKTREES_ALL } from './wire.js'
 
 export const name = 'dsh-git-worktree'
 
@@ -61,6 +61,8 @@ export interface Config {
   /** Post-create configuration files to copy when .worktreeinclude is absent;
    * absent = none. */
   postCreateCopyFiles?: Volatile<string[]> | string[]
+  /** Optional global shell command run inside a newly created worktree (configured explicitly by user); absent/blank = disabled. */
+  postCreateCommand?: Volatile<string | undefined> | string
   /** Hide the official top-right new-worktree control in blank sessions; absent = on. */
   hideOfficialWorktreeEntry?: Volatile<boolean> | boolean
   /** Open worktrees by switching the session working directory under the parent
@@ -86,6 +88,7 @@ export const Config: z = z.object({
   autoPruneWorktrees: z.boolean().default(false).volatile(),
   keepWorktrees: z.number().default(KEEP_WORKTREES_DEFAULT).volatile(),
   postCreateCopyFiles: z.array(z.string()).default([]).volatile(),
+  postCreateCommand: z.string().default('').volatile(),
   hideOfficialWorktreeEntry: z.boolean().default(true).volatile(),
   switchSessionDirectory: z.boolean().default(false).volatile(),
   manageOfficialWorktrees: z.boolean().default(false).volatile(),
@@ -94,7 +97,7 @@ export const Config: z = z.object({
 /** Reject stale or misspelled config keys before defaults can hide them. */
 export function validateConfig(config: Config): void {
   const unknown = Object.keys(config).find(key =>
-    key !== 'rootDir' && key !== 'groupSidebar' && key !== 'fetchBeforeCreate' && key !== 'openGraphByDefault' && key !== 'autoPruneWorktrees' && key !== 'keepWorktrees' && key !== 'postCreateCopyFiles' && key !== 'hideOfficialWorktreeEntry' && key !== 'switchSessionDirectory' && key !== 'manageOfficialWorktrees')
+    key !== 'rootDir' && key !== 'groupSidebar' && key !== 'fetchBeforeCreate' && key !== 'openGraphByDefault' && key !== 'autoPruneWorktrees' && key !== 'keepWorktrees' && key !== 'postCreateCopyFiles' && key !== 'postCreateCommand' && key !== 'hideOfficialWorktreeEntry' && key !== 'switchSessionDirectory' && key !== 'manageOfficialWorktrees')
   if (unknown !== undefined) {
     throw new Error(`GitWorktreeConfig: unknown key "${unknown}"`)
   }
@@ -135,6 +138,10 @@ export function validateConfig(config: Config): void {
     if (!Array.isArray(postCreateCopyFiles) || !postCreateCopyFiles.every(item => typeof item === 'string')) {
       throw new Error('GitWorktreeConfig: "postCreateCopyFiles" must be an array of strings')
     }
+  }
+  const postCreateCommand = readVolatile(config.postCreateCommand)
+  if (postCreateCommand !== undefined && typeof postCreateCommand !== 'string') {
+    throw new Error('GitWorktreeConfig: "postCreateCommand" must be a string')
   }
   validateKeepWorktrees(readVolatile(config.keepWorktrees))
   validateRootDir(root)
@@ -249,8 +256,8 @@ export function apply(ctx: Context, config: Config = {}): void {
   let hostSandboxPolicy: Pick<SandboxPolicyLike, 'resolve'> | undefined
 
   const isSandboxGitWriteRestricted = (sessionId: string): boolean => {
-    if (process.platform !== 'win32' || hostAgents === undefined || hostSandboxPolicy === undefined) return false
-    const live = hostAgents.get(sessionId) as { readonly session?: unknown } | undefined
+    if (process.platform !== 'win32' || hostSandboxPolicy === undefined) return false
+    const live = hostAgents?.get(sessionId) as { readonly session?: unknown } | undefined
     const session = typeof live === 'object' && live !== null && typeof live.session === 'object' && live.session !== null
       ? live.session
       : undefined
@@ -262,6 +269,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     sectionRootDir: () => readVolatile(currentConfig().rootDir),
     sectionFetchBeforeCreate: () => readVolatile(currentConfig().fetchBeforeCreate),
     sectionPostCreateCopyFiles: () => readVolatile(currentConfig().postCreateCopyFiles),
+    sectionPostCreateCommand: () => readVolatile(currentConfig().postCreateCommand),
     sectionManageOfficialWorktrees: () => readVolatile(currentConfig().manageOfficialWorktrees),
     forge: () => forgeService,
     isSandboxGitWriteRestricted,
@@ -450,14 +458,42 @@ export function apply(ctx: Context, config: Config = {}): void {
       send(res, await handleHead(query.get('path') ?? undefined))
     } }), 'git-worktree: head route')
 
+    const cancellablePostRoute = (
+      path: string,
+      label: string,
+      handle: (deps: RouteDeps, body: unknown, signal: AbortSignal) => Promise<RouteOutcome>,
+    ): void => {
+      webCtx.effect(() => webCtx.webServer.register({ kind: 'exact', path, handler: async (req: IncomingMessage, res: ServerResponse) => {
+        let body: unknown
+        try {
+          body = await readJson(req)
+        } catch (error) {
+          send(res, { status: 400, body: { error: error instanceof Error ? error.message : String(error) } })
+          return
+        }
+        const controller = new AbortController()
+        res.on('close', () => {
+          if (!res.writableEnded) controller.abort()
+        })
+        try {
+          const outcome = await handle(deps(), body, controller.signal)
+          if (!res.writableEnded) send(res, outcome)
+        } catch (error) {
+          if (!res.writableEnded) send(res, { status: 500, body: { error: error instanceof Error ? error.message : String(error) } })
+        }
+      } }), `git-worktree: ${label} route`)
+    }
+
     postRoute(ROUTE_WORKTREE, 'worktree', handleCreateWorktree)
-    postRoute(ROUTE_HISTORY, 'history', handleHistory)
-    postRoute(ROUTE_AUTHORS, 'authors', handleAuthors)
-    postRoute(ROUTE_COMMIT, 'commit', handleCommit)
+    cancellablePostRoute(ROUTE_HISTORY, 'history', handleHistory)
+    cancellablePostRoute(ROUTE_AUTHORS, 'authors', handleAuthors)
+    cancellablePostRoute(ROUTE_COMMIT, 'commit', handleCommit)
     postRoute(ROUTE_SWITCH, 'switch', handleSwitch)
     postRoute(ROUTE_BRANCH, 'branch', handleCreateBranch)
     postRoute(ROUTE_BRANCH_RENAME, 'branch-rename', handleRenameBranch)
     postRoute(ROUTE_BRANCH_DELETE, 'branch-delete', handleDeleteBranch)
+    postRoute(ROUTE_BRANCH_RESTORE, 'branch-restore', handleRestoreBranch)
+    postRoute(ROUTE_MERGE_CLEANUP, 'merge-cleanup', handleMergeCleanup)
     streamPostRoute(ROUTE_FETCH, 'fetch', handleFetch)
     postRoute(ROUTE_GROUP, 'group', handleGroupWorktrees)
     streamPostRoute(ROUTE_UPDATE, 'update', handleUpdate)
@@ -505,7 +541,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       const writeFrame = (payload: unknown): void => {
         if (!res.writableEnded) res.write(`data: ${JSON.stringify(payload)}\n\n`)
       }
-      writeFrame({ state: coordinator.get(sessionId) })
+      writeFrame(coordinator.getSnapshot(sessionId))
       const unsubscribe = coordinator.subscribe(sessionId, writeFrame)
       const heartbeat = setInterval(() => {
         if (!res.writableEnded) res.write(': keepalive\n\n')
@@ -527,32 +563,6 @@ export function apply(ctx: Context, config: Config = {}): void {
 
     postRoute(ROUTE_DEFERRED_ARM, 'deferred-arm', handleArmDeferredWorktree)
     postRoute(ROUTE_DEFERRED_ACTION, 'deferred-action', handleDeferredWorktreeAction)
-    const cancellablePostRoute = (
-      path: string,
-      label: string,
-      handle: (deps: RouteDeps, body: unknown, signal: AbortSignal) => Promise<RouteOutcome>,
-    ): void => {
-      webCtx.effect(() => webCtx.webServer.register({ kind: 'exact', path, handler: async (req: IncomingMessage, res: ServerResponse) => {
-        let body: unknown
-        try {
-          body = await readJson(req)
-        } catch (error) {
-          send(res, { status: 400, body: { error: error instanceof Error ? error.message : String(error) } })
-          return
-        }
-        const controller = new AbortController()
-        res.on('close', () => {
-          if (!res.writableEnded) controller.abort()
-        })
-        try {
-          const outcome = await handle(deps(), body, controller.signal)
-          if (!res.writableEnded) send(res, outcome)
-        } catch (error) {
-          if (!res.writableEnded) send(res, { status: 500, body: { error: error instanceof Error ? error.message : String(error) } })
-        }
-      } }), `git-worktree: ${label} route`)
-    }
-
     cancellablePostRoute(ROUTE_PR_CONTEXT, 'pr-context', handlePrContext)
     cancellablePostRoute(ROUTE_PR_RESOLVE, 'pr-resolve', handlePrResolve)
     streamPostRoute(ROUTE_PR_CHECKOUT, 'pr-checkout', handlePrCheckout)

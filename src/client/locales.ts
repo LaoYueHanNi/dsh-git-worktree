@@ -24,6 +24,7 @@ export type GitWorktreeKey =
   | 'graphSearchPlaceholder'
   | 'graphAuthorFilter'
   | 'graphAllAuthors'
+  | 'graphAuthorsFailed'
   | 'graphColumn'
   | 'graphCommit'
   | 'graphAuthor'
@@ -372,6 +373,60 @@ export type GitWorktreeKey =
   | 'copy'
   | 'close'
   | 'cancel'
+  | 'worktreeRemove.deleteBranch'
+  | 'worktreeRemove.branchDeletedBadge'
+  | 'worktreeRemove.removedWithBranch'
+  | 'worktreeRemove.removedBranchKept'
+  | 'worktreeRemove.forceBranchTitle'
+  | 'worktreeRemove.forceBranchDesc'
+  | 'worktreeRemove.forceBranchAhead'
+  | 'worktreeRemove.forceDeleteBtn'
+  | 'worktreeRemove.keepBranchBtn'
+  | 'ctxMergeCleanup'
+  | 'mergeCleanup.title'
+  | 'mergeCleanup.desc'
+  | 'mergeCleanup.confirm'
+  | 'mergeCleanup.busy'
+  | 'mergeCleanup.done'
+  | 'mergeCleanup.doneBranchKept'
+  | 'mergeCleanup.dirtyBlocked'
+  | 'mergeCleanup.notFastForward'
+  | 'mergeCleanup.mainDirty'
+  | 'deleteBranchForceAsk'
+  | 'deleteBranchForceAskUnknown'
+  | 'deleteBranchForceConfirm'
+  | 'deleteBranchDone'
+  | 'undoAction'
+  | 'restoreBranchDone'
+  | 'restoreBranchFailed'
+  | 'carryChangesLabel'
+  | 'carryChangesHint'
+  | 'carryWarning'
+  | 'postCreateCommandWarning'
+  | 'cardPostCreateCommandLabel'
+  | 'cardPostCreateCommandPlaceholder'
+  | 'cardPostCreateCommandHint'
+  | 'emptyRepoWorktreeHint'
+  | 'manager.cleanMerged'
+  | 'manager.cleanMergedTitle'
+  | 'manager.cleanMergedDesc'
+  | 'manager.cleanMergedEmpty'
+  | 'manager.cleanMergedConfirm'
+  | 'manager.cleanMergedBusy'
+  | 'manager.cleanMergedDone'
+  | 'manager.cleanMergedPartial'
+  | 'manager.mergedBadge'
+  | 'graphCopySha'
+  | 'graphCopyMessage'
+  | 'graphCreateBranchFromCommit'
+  | 'graphCreateWorktreeFromCommit'
+  | 'graphSendToChat'
+  | 'ctxSendToChat'
+  | 'sentToChat'
+  | 'copiedRefForChat'
+  | 'pushApply'
+  | 'prModal.providerGitea'
+  | 'prModal.providerGitee'
 
 /** English dictionary — complete by construction. */
 export const en: Record<GitWorktreeKey, string> = {
@@ -393,6 +448,7 @@ export const en: Record<GitWorktreeKey, string> = {
   graphSearchPlaceholder: 'Text or hash',
   graphAuthorFilter: 'Filter by author',
   graphAllAuthors: 'All authors',
+  graphAuthorsFailed: 'Authors unavailable',
   graphColumn: 'Graph',
   graphCommit: 'Commit',
   graphAuthor: 'Author',
@@ -741,6 +797,60 @@ export const en: Record<GitWorktreeKey, string> = {
   copy: 'Copy',
   close: 'Close',
   cancel: 'Cancel',
+  'worktreeRemove.deleteBranch': 'Also delete local branch {branch}',
+  'worktreeRemove.branchDeletedBadge': 'Branch will be deleted',
+  'worktreeRemove.removedWithBranch': 'Removed worktree and deleted branch {branch}',
+  'worktreeRemove.removedBranchKept': 'Removed worktree; local branch {branch} was kept',
+  'worktreeRemove.forceBranchTitle': 'Force-delete unmerged branch?',
+  'worktreeRemove.forceBranchDesc': 'Branch {branch} is not fully merged. Force-deleting removes the branch ref (you can undo immediately).',
+  'worktreeRemove.forceBranchAhead': 'Branch {branch} has {n} unmerged commit(s). Force-delete anyway?',
+  'worktreeRemove.forceDeleteBtn': 'Force delete branch',
+  'worktreeRemove.keepBranchBtn': 'Keep branch',
+  ctxMergeCleanup: 'Merge into current & clean up',
+  'mergeCleanup.title': 'Fast-forward merge & clean up',
+  'mergeCleanup.desc': 'Fast-forward merge {branch} into {target}, then remove the worktree and delete the local branch.',
+  'mergeCleanup.confirm': 'Merge & clean up',
+  'mergeCleanup.busy': 'Merging & cleaning…',
+  'mergeCleanup.done': 'Fast-forwarded {branch} into {target} and cleaned up worktree & branch',
+  'mergeCleanup.doneBranchKept': 'Fast-forwarded {branch} into {target} and removed worktree, but branch was not deleted: {warning}',
+  'mergeCleanup.dirtyBlocked': 'Worktree has {n} uncommitted file(s). Commit or discard changes before merging.',
+  'mergeCleanup.notFastForward': 'Branch {branch} has diverged and cannot fast-forward. Worktree and working tree were left untouched.',
+  'mergeCleanup.mainDirty': 'Current checkout has uncommitted changes that would conflict. Clean or commit them first.',
+  deleteBranchForceAsk: 'Branch {branch} is not fully merged ({n} commit(s) ahead). Force-delete?',
+  deleteBranchForceAskUnknown: 'Branch {branch} is not fully merged. Force-delete?',
+  deleteBranchForceConfirm: 'Force delete',
+  deleteBranchDone: 'Deleted local branch {branch}',
+  undoAction: 'Undo',
+  restoreBranchDone: 'Restored branch {branch}',
+  restoreBranchFailed: 'Failed to restore branch {branch}: {message}',
+  carryChangesLabel: 'Carry uncommitted changes',
+  carryChangesHint: 'Copies tracked diffs and untracked files into the new worktree without modifying the source checkout.',
+  carryWarning: 'Some uncommitted changes could not be carried: {message}',
+  postCreateCommandWarning: 'Post-create command did not succeed: {message}',
+  cardPostCreateCommandLabel: 'Post-create command',
+  cardPostCreateCommandPlaceholder: 'Leave blank to disable, e.g. pnpm install',
+  cardPostCreateCommandHint: 'Shell command run inside freshly created worktrees (60s timeout; read only from this setting, never from repository files).',
+  emptyRepoWorktreeHint: 'This repository has no commits yet. Create an initial commit before adding an isolated worktree.',
+  'manager.cleanMerged': 'Clean merged',
+  'manager.cleanMergedTitle': 'Clean up merged worktrees',
+  'manager.cleanMergedDesc': 'These worktrees are clean, idle, plugin-managed, and fully merged into main HEAD. Their worktrees and local branches will be removed.',
+  'manager.cleanMergedEmpty': 'No clean, merged worktrees eligible for batch cleanup.',
+  'manager.cleanMergedConfirm': 'Clean {n} worktrees',
+  'manager.cleanMergedBusy': 'Cleaning…',
+  'manager.cleanMergedDone': 'Cleaned {removed} merged worktree(s)',
+  'manager.cleanMergedPartial': 'Cleaned {removed} worktree(s), {failed} failed',
+  'manager.mergedBadge': 'Merged',
+  graphCopySha: 'Copy full SHA',
+  graphCopyMessage: 'Copy commit message',
+  graphCreateBranchFromCommit: 'New branch from commit…',
+  graphCreateWorktreeFromCommit: 'New worktree from commit',
+  graphSendToChat: 'Send to chat',
+  ctxSendToChat: 'Send to chat',
+  sentToChat: 'Inserted reference into chat input',
+  copiedRefForChat: 'Copied reference to clipboard',
+  pushApply: 'Apply',
+  'prModal.providerGitea': 'Gitea / Forgejo',
+  'prModal.providerGitee': 'Gitee',
 }
 
 /** 中文词典。 */
@@ -754,7 +864,7 @@ export const zh: Record<GitWorktreeKey, string> = {
   graphFiles: '{count} 个文件',
   graphBinary: '{count} 个二进制文件',
   graphRefresh: '刷新提交历史',
-  graphCloseWindow: '关闭弹出的窗',
+  graphCloseWindow: '关闭提交图谱',
   graphToggleOpen: '打开图谱',
   graphToggleClose: '关闭图谱',
   graphShowBranches: '显示分支列表',
@@ -763,6 +873,7 @@ export const zh: Record<GitWorktreeKey, string> = {
   graphSearchPlaceholder: '文本或哈希',
   graphAuthorFilter: '作者筛选',
   graphAllAuthors: '全部作者',
+  graphAuthorsFailed: '作者列表加载失败',
   graphColumn: '图谱',
   graphCommit: '提交',
   graphAuthor: '作者',
@@ -1111,4 +1222,58 @@ export const zh: Record<GitWorktreeKey, string> = {
   copy: '复制',
   close: '关闭',
   cancel: '取消',
+  'worktreeRemove.deleteBranch': '同时删除本地分支 {branch}',
+  'worktreeRemove.branchDeletedBadge': '分支将一并删除',
+  'worktreeRemove.removedWithBranch': '已删除工作树及本地分支 {branch}',
+  'worktreeRemove.removedBranchKept': '已删除工作树，本地分支 {branch} 已保留',
+  'worktreeRemove.forceBranchTitle': '强制删除未合并分支？',
+  'worktreeRemove.forceBranchDesc': '分支 {branch} 尚未完全合并，强制删除将移除该分支指针（可通过撤回恢复）。',
+  'worktreeRemove.forceBranchAhead': '分支 {branch} 还有 {n} 个未合并提交，确定要强制删除吗？',
+  'worktreeRemove.forceDeleteBtn': '强制删除分支',
+  'worktreeRemove.keepBranchBtn': '保留分支',
+  ctxMergeCleanup: '合并到当前分支并清理',
+  'mergeCleanup.title': '快进合并并清理工作树',
+  'mergeCleanup.desc': '将 {branch} 快进合并到当前分支 {target}，成功后移除工作树并删除本地分支。',
+  'mergeCleanup.confirm': '合并并清理',
+  'mergeCleanup.busy': '合并清理中…',
+  'mergeCleanup.done': '已将 {branch} 快进合并到 {target} 并清理工作树与分支',
+  'mergeCleanup.doneBranchKept': '已将 {branch} 快进合并到 {target} 并移除工作树，但未能删除分支：{warning}',
+  'mergeCleanup.dirtyBlocked': '工作树存在 {n} 个未提交文件，无法合并并清理。请先提交或清理改动。',
+  'mergeCleanup.notFastForward': '分支 {branch} 与当前分支已分叉，无法快进合并，工作树与现场已保持原状。',
+  'mergeCleanup.mainDirty': '当前工作区有未提交改动会与合并冲突，请先处理当前目录的改动。',
+  deleteBranchForceAsk: '分支 {branch} 尚未完全合并（领先 {n} 个提交）。确认强制删除？',
+  deleteBranchForceAskUnknown: '分支 {branch} 尚未完全合并。确认强制删除？',
+  deleteBranchForceConfirm: '强制删除',
+  deleteBranchDone: '已删除本地分支 {branch}',
+  undoAction: '撤回',
+  restoreBranchDone: '已恢复分支 {branch}',
+  restoreBranchFailed: '恢复分支 {branch} 失败：{message}',
+  carryChangesLabel: '带入当前未提交改动',
+  carryChangesHint: '将当前目录的修改与未跟踪文件复制到新工作树，不改动主仓库现场。',
+  carryWarning: '部分未提交改动未能带入新工作树：{message}',
+  postCreateCommandWarning: '新建工作树初始化命令未成功执行：{message}',
+  cardPostCreateCommandLabel: '创建后初始化命令',
+  cardPostCreateCommandPlaceholder: '留空关闭，例如 pnpm install',
+  cardPostCreateCommandHint: '新建工作树后自动在其中运行的本机命令（60 秒超时；仅从此处全局配置读取，不会自动执行仓库脚本）。',
+  emptyRepoWorktreeHint: '当前仓库还没有任何提交，请先完成首次提交后再创建隔离工作树。',
+  'manager.cleanMerged': '清理已合并',
+  'manager.cleanMergedTitle': '清理已合并的工作树',
+  'manager.cleanMergedDesc': '以下工作树干净、非运行中、非官方创建，且分支已完全合并到主仓库 HEAD，将一并移除并删除其本地分支。',
+  'manager.cleanMergedEmpty': '当前没有可自动清理的已合并干净工作树。',
+  'manager.cleanMergedConfirm': '清理 {n} 个工作树',
+  'manager.cleanMergedBusy': '正在清理…',
+  'manager.cleanMergedDone': '已清理 {removed} 个已合并工作树',
+  'manager.cleanMergedPartial': '已清理 {removed} 个工作树，{failed} 个失败',
+  'manager.mergedBadge': '已合并',
+  graphCopySha: '复制完整哈希',
+  graphCopyMessage: '复制提交信息',
+  graphCreateBranchFromCommit: '从此提交新建分支…',
+  graphCreateWorktreeFromCommit: '从此提交创建工作树',
+  graphSendToChat: '发送到对话',
+  ctxSendToChat: '发送到对话',
+  sentToChat: '已插入引用到对话输入框',
+  copiedRefForChat: '已复制引用到剪贴板',
+  pushApply: '应用',
+  'prModal.providerGitea': 'Gitea / Forgejo',
+  'prModal.providerGitee': 'Gitee',
 }

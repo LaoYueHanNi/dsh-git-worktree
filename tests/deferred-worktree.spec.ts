@@ -2,6 +2,7 @@ import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { DeferredWorktreeCoordinator, type DeferredAgentLike } from '../src/deferred-worktree.ts'
+import { CancelledError } from '../src/git.ts'
 import {
   executeCreateWorktree,
   handleArmDeferredWorktree,
@@ -322,6 +323,190 @@ describe('DeferredWorktreeCoordinator', () => {
     expect(outcome.branch).toBe('feature/worktree-remove')
     expect(phases).toContainEqual({ phase: 'create', branch: 'feature/worktree-remove' })
     expect(phases).toContainEqual({ phase: 'copy', branch: 'feature/worktree-remove' })
+  })
+
+  it('buffers the latest completed event for getSnapshot until first consumption or TTL expiry', async () => {
+    let clock = 1_000
+    const createdPath = resolve('/repo/.dsh/gitworktree/buf-wt')
+    const coordinator = new DeferredWorktreeCoordinator({
+      createWorktree: async () => ({ path: createdPath, branch: 'buf-wt', created: true }),
+      setWorkingDirectory: async (_agent, path) => path,
+      now: () => clock,
+    })
+
+    // 1. First getSnapshot consumes the buffered completion; second returns state only.
+    coordinator.arm('s-buf', { repoPath: resolve('/repo'), branch: 'main', cutout: true, name: 'buf-wt' })
+    await coordinator.onPreStep({ session: { id: 's-buf' } }, 1)
+
+    const deps: RouteDeps = {
+      exec: async () => ({ code: 0, stdout: '', stderr: '' }),
+      sectionRootDir: () => undefined,
+      sectionFetchBeforeCreate: () => false,
+      home: () => '/home/u',
+      envHome: () => undefined,
+      deferredWorktrees: coordinator,
+    }
+    expect(await handleGetDeferredWorktree(deps, 's-buf')).toEqual({
+      status: 200,
+      body: {
+        state: null,
+        completed: { path: createdPath, branch: 'buf-wt', created: true },
+      },
+    })
+    expect(await handleGetDeferredWorktree(deps, 's-buf')).toEqual({
+      status: 200,
+      body: { state: null },
+    })
+
+    // 2. Expired completion (> 60s TTL) is discarded.
+    coordinator.arm('s-buf', { repoPath: resolve('/repo'), branch: 'main', cutout: true, name: 'buf-wt' })
+    await coordinator.onPreStep({ session: { id: 's-buf' } }, 1)
+    clock += 60_000
+    expect(coordinator.getSnapshot('s-buf')).toEqual({ state: null })
+
+    // 3. Re-arming clears any unconsumed completion from the prior cycle.
+    coordinator.arm('s-buf', { repoPath: resolve('/repo'), branch: 'main', cutout: true, name: 'buf-wt' })
+    await coordinator.onPreStep({ session: { id: 's-buf' } }, 1)
+    coordinator.arm('s-buf', { repoPath: resolve('/repo'), branch: 'dev', cutout: false })
+    expect(coordinator.getSnapshot('s-buf')).toEqual({
+      state: { kind: 'armed', spec: { repoPath: resolve('/repo'), branch: 'dev', cutout: false } },
+    })
+  })
+
+  it('invokes onWithdrawCreated when withdrawing after worktree creation succeeded and switch failed', async () => {
+    const createdPath = resolve('/repo/.dsh/gitworktree/orphan-wt')
+    const onWithdrawCreated = vi.fn(async () => { throw new Error('log failed') })
+    const coordinator = new DeferredWorktreeCoordinator({
+      createWorktree: async () => ({ path: createdPath, branch: 'orphan-wt', created: true }),
+      setWorkingDirectory: async () => { throw new Error('switch denied') },
+      onWithdrawCreated,
+    })
+
+    let markFailed!: () => void
+    const failedReached = new Promise<void>((res) => { markFailed = res })
+    coordinator.subscribe('s-orphan', (snap) => {
+      if (snap.state?.kind === 'failed') markFailed()
+    })
+    coordinator.arm('s-orphan', { repoPath: resolve('/repo'), branch: 'main', cutout: true, name: 'orphan-wt' })
+
+    let maintenancePromise: Promise<void> | undefined
+    const agent: DeferredAgentLike = {
+      session: { id: 's-orphan' },
+      inbox: { nextTurn: [{ id: 'm-1' }] },
+      runMaintenance: (task) => {
+        maintenancePromise = task(new AbortController().signal)
+        return maintenancePromise
+      },
+    }
+    coordinator.onInboxInserted(agent, { id: 'm-1' })
+    await failedReached
+
+    expect(coordinator.withdraw('s-orphan')).toBe(true)
+    await maintenancePromise
+
+    expect(onWithdrawCreated).toHaveBeenCalledWith(
+      { path: createdPath, branch: 'orphan-wt', created: true },
+      's-orphan',
+    )
+    expect(coordinator.get('s-orphan')).toBeNull()
+  })
+
+  it('propagates abort signal to fetchAll and stops executeCreateWorktree with CancelledError', async () => {
+    const repoRoot = resolve('/repo')
+    const controller = new AbortController()
+    let seenSignal: AbortSignal | undefined
+    const deps: RouteDeps = {
+      exec: async (file, args, options) => {
+        const joined = args.join(' ')
+        if (file === 'git' && joined.startsWith('rev-parse --show-toplevel')) {
+          return { code: 0, stdout: `${repoRoot}\n${resolve(repoRoot, '.git')}\nmain\n`, stderr: '' }
+        }
+        if (joined.startsWith('for-each-ref refs/heads')) return { code: 0, stdout: 'main\n', stderr: '' }
+        if (joined.startsWith('for-each-ref refs/remotes')) return { code: 0, stdout: 'origin/feat\n', stderr: '' }
+        if (joined === 'remote') return { code: 0, stdout: 'origin\n', stderr: '' }
+        if (args[0] === 'fetch') {
+          seenSignal = options.signal
+          controller.abort()
+          return { code: 130, stdout: '', stderr: '', cancelled: true }
+        }
+        return { code: 0, stdout: '', stderr: '' }
+      },
+      dirExists: () => false,
+      sectionRootDir: () => undefined,
+      sectionFetchBeforeCreate: () => true,
+      home: () => '/home/u',
+      envHome: () => undefined,
+      excludeSeams: {
+        readFile: async () => '/.dsh/gitworktree/\n',
+        mkdir: async () => {},
+        appendFile: async () => {},
+      },
+    }
+
+    await expect(executeCreateWorktree(
+      deps,
+      { repoPath: repoRoot, branch: 'origin/feat', cutout: false },
+      undefined,
+      controller.signal,
+    )).rejects.toBeInstanceOf(CancelledError)
+    expect(seenSignal).toBe(controller.signal)
+
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(executeCreateWorktree(
+      deps,
+      { repoPath: repoRoot, branch: 'main', cutout: false },
+      undefined,
+      preAborted.signal,
+    )).rejects.toBeInstanceOf(CancelledError)
+  })
+
+  it('does not regress PR phase from copy back to create after handlePrCheckout resolves', async () => {
+    const repoRoot = resolve('/repo')
+    const phases: string[] = []
+    const deps: RouteDeps = {
+      exec: async (_file, args) => {
+        const joined = args.join(' ')
+        if (joined.startsWith('rev-parse --show-toplevel')) {
+          return { code: 0, stdout: `${repoRoot}\n${resolve(repoRoot, '.git')}\nmain\n`, stderr: '' }
+        }
+        if (joined === 'remote -v') return { code: 0, stdout: 'origin\thttps://github.com/org/repo.git (fetch)\n', stderr: '' }
+        if (joined.startsWith('ls-remote')) return { code: 0, stdout: 'abc123\trefs/pull/42/head\n', stderr: '' }
+        if (joined === 'worktree list --porcelain') return { code: 0, stdout: `worktree ${repoRoot}\nbranch refs/heads/main\n\n`, stderr: '' }
+        if (joined.startsWith('show-ref')) return { code: 1, stdout: '', stderr: '' }
+        if (joined.startsWith('fetch ')) return { code: 0, stdout: '', stderr: '' }
+        if (joined.startsWith('rev-parse ') && joined.includes('refs/dsh-pr-tmp/')) return { code: 0, stdout: 'abc123def456\n', stderr: '' }
+        if (joined.startsWith('worktree add ')) return { code: 0, stdout: '', stderr: '' }
+        return { code: 0, stdout: '', stderr: '' }
+      },
+      dirExists: () => false,
+      sectionRootDir: () => undefined,
+      sectionFetchBeforeCreate: () => false,
+      home: () => '/home/u',
+      envHome: () => undefined,
+      mkdirRecursive: async () => {},
+      excludeSeams: {
+        readFile: async () => '/.dsh/gitworktree/\n',
+        mkdir: async () => {},
+        appendFile: async () => {},
+      },
+    }
+
+    const outcome = await executeCreateWorktree(
+      deps,
+      {
+        repoPath: repoRoot,
+        branch: 'github-pr-42',
+        cutout: false,
+        pr: { input: '42', remote: 'origin', provider: 'github' },
+      },
+      (phase) => { phases.push(phase) },
+    )
+    expect(outcome.branch).toBe('github-pr-42')
+    const lastCopyIndex = phases.lastIndexOf('copy')
+    const lastCreateIndex = phases.lastIndexOf('create')
+    expect(lastCopyIndex).toBeGreaterThan(-1)
+    expect(lastCreateIndex).toBeLessThan(lastCopyIndex)
   })
 })
 
@@ -672,5 +857,128 @@ describe('client apply() deferred worktree integration', () => {
       pr: { input: '' },
     })
     expect(badPr.status).toBe(400)
+  })
+
+  it('probes deferred state for valid sessionIds even when switchSessionDirectory is turned off', () => {
+    const h = setupClientHarness({ switchSessionDirectory: false })
+    const dock = h.dockEntry?.inject?.() as { shouldProbeDeferred?: (sessionId: string) => boolean } | undefined
+    expect(dock?.shouldProbeDeferred?.('s-blank')).toBe(true)
+    expect(dock?.shouldProbeDeferred?.('   ')).toBe(false)
+  })
+
+  it('allows handling the same completion path again after re-arming the session', async () => {
+    const h = setupClientHarness({ switchSessionDirectory: true })
+    const dock = h.dockEntry?.inject?.() as {
+      onDeferredCompleted?: (sessionId: string, completed: { path: string; branch: string; created: boolean }) => void
+    } | undefined
+    const targetPath = resolve('/repo/.dsh/gitworktree/feat-dup')
+    const payload = { path: targetPath, branch: 'feat-dup', created: true }
+
+    const beforeFirst = h.fetchCalls.length
+    dock?.onDeferredCompleted?.('s-blank', payload)
+    dock?.onDeferredCompleted?.('s-blank', payload)
+    await Promise.resolve()
+    const firstBatch = h.fetchCalls.slice(beforeFirst).filter(c => c.url !== ROUTE_DEFERRED_ARM)
+    expect(firstBatch.length).toBe(1)
+
+    await h.chip.armDeferredWorktree?.(
+      { repoPath: h.repoPath, branch: 'feat-dup', cutout: false },
+      { reuseBlankSessionId: 's-blank', repoRoot: h.repoPath },
+    )
+    const beforeSecond = h.fetchCalls.length
+    dock?.onDeferredCompleted?.('s-blank', payload)
+    await Promise.resolve()
+    const secondBatch = h.fetchCalls.slice(beforeSecond)
+    expect(secondBatch.length).toBe(1)
+  })
+
+  it('cancels plugin deferred state when adoptWorktree reuses an existing blank session in target worktree', async () => {
+    const repoPath = resolve('/repo')
+    const targetWt = resolve('/repo/.dsh/gitworktree/feat-reuse')
+    const registered: Array<{ name: string; inject?: () => unknown }> = []
+    const fetchCalls: Array<{ url: string; body?: unknown }> = []
+    const cancelledOfficial: string[] = []
+    const openedSessions: string[] = []
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { body?: string }) => {
+      const parsedBody = init?.body === undefined ? undefined : JSON.parse(init.body)
+      fetchCalls.push({ url, body: parsedBody })
+      if (url === ROUTE_DEFERRED_ACTION) {
+        return { ok: true, status: 200, json: async () => ({ state: null }) }
+      }
+      return { ok: true, status: 200, json: async () => ({ facts: {} }) }
+    }))
+
+    const form: ConfigForm<SectionValue> = {
+      getSnapshot: () => ({ status: 'ready', writable: true, value: { switchSessionDirectory: true } }),
+      subscribe: () => () => {},
+      ensure: async () => {},
+      setField: async () => {},
+      unsetField: async () => {},
+    }
+
+    apply({
+      effect: () => () => {},
+      inject: (deps: readonly string[], cb: (scope: unknown) => void) => {
+        if (deps.length === 1 && deps[0] === 'remote.forgePanel') {
+          cb({
+            remote: {
+              forgePanel: {
+                cancelWorktree: async (sid: string) => { cancelledOfficial.push(sid) },
+              },
+            },
+            effect: () => () => {},
+          })
+        }
+      },
+      locale: { register: () => () => {}, bind: () => (k: string) => k },
+      configForms: {
+        get: () => form,
+        describe: () => ({ getSnapshot: () => ({ status: 'ready', view: { namespaces: [] } }), subscribe: () => () => {}, ensure: async () => {} }),
+      },
+      workspaces: {
+        list: {
+          getSnapshot: () => ({
+            items: [{ workspaceId: 'ws-main', path: repoPath, sessionIds: ['s-wt-blank'] }],
+            archivedSessionIds: [],
+          }),
+          subscribe: () => () => {},
+        },
+        create: async () => ({ workspaceId: 'ws-main', path: repoPath, sessionIds: [] }),
+        archiveSession: async () => {},
+        delete: async () => {},
+      },
+      sessions: {
+        list: {
+          getSnapshot: () => ({
+            byId: { 's-wt-blank': { running: false, blank: true, cwd: targetWt, updatedAt: 100 } },
+            projectionsBySession: { 's-wt-blank': { workingDirectory: { path: targetWt } } },
+          }),
+          subscribe: () => () => {},
+        },
+        create: async () => 's-new',
+        refreshProjections: async () => {},
+      },
+      uiWorkspace: {
+        startSession: () => {},
+        openSession: (sid: string) => { openedSessions.push(sid) },
+      },
+      slots: {
+        inject: (_name: string, fn: () => (() => void)) => fn(),
+        register: (meta: { name: string; inject?: () => unknown }) => { registered.push(meta); return () => {} },
+      },
+      connection: {},
+      remote: {},
+    } as never)
+
+    const chip = registered.find(r => r.name === 'conversation.input.left')?.inject?.() as BranchChipInjected
+    await chip.adoptWorktree(targetWt, { repoRoot: repoPath })
+
+    expect(cancelledOfficial).toEqual(['s-wt-blank'])
+    expect(openedSessions).toEqual(['s-wt-blank'])
+    expect(fetchCalls.some(c =>
+      c.url === ROUTE_DEFERRED_ACTION
+      && (c.body as { sessionId?: string; action?: string }).sessionId === 's-wt-blank'
+      && (c.body as { action?: string }).action === 'cancel')).toBe(true)
   })
 })

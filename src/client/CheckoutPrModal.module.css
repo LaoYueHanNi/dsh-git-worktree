@@ -341,9 +341,15 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.autoTrackCheckbox {
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+}
+
 .radioCard input[type='radio'] {
   margin: 2px 0 0;
   flex-shrink: 0;
+  accent-color: var(--dsw-alias-state-business-primary);
 }
 
 .infoNote {

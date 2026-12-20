@@ -39,6 +39,8 @@ export interface DeferredCreateOutcome {
   readonly fetchWarning?: string
   readonly excludeWarning?: string
   readonly copyWarning?: string
+  readonly carryWarning?: string
+  readonly postCreateCommandWarning?: string
   readonly trackPrUrl?: string
 }
 
@@ -52,6 +54,10 @@ export interface DeferredCoordinatorDeps {
   ) => Promise<DeferredCreateOutcome>
   /** Move the Agent's working directory via DSH `ctx.workingDirectory.set`. */
   readonly setWorkingDirectory: (agent: DeferredAgentLike, path: string, signal?: AbortSignal) => Promise<string>
+  /** Optional hook invoked when the user withdraws after a worktree was already created. */
+  readonly onWithdrawCreated?: (created: DeferredCreateOutcome, sessionId: string) => Promise<void> | void
+  /** Clock seam for completion buffer TTL (defaults to `Date.now`). */
+  readonly now?: () => number
 }
 
 type FailureDecision = 'retry' | 'withdraw'
@@ -87,7 +93,9 @@ type SnapshotListener = (snapshot: DeferredWorktreeSnapshot) => void
  * `sessionId`. Pure in-process state machine with injectable seams.
  */
 export class DeferredWorktreeCoordinator {
+  private static readonly COMPLETED_TTL_MS = 60_000
   private readonly slots = new Map<string, DeferredSlot>()
+  private readonly completedBuffer = new Map<string, { readonly completed: DeferredWorktreeCompleted; readonly expiresAt: number }>()
   private readonly listeners = new Map<string, Set<SnapshotListener>>()
   private readonly lifetime = new AbortController()
   private readonly pending = new Set<Promise<unknown>>()
@@ -97,6 +105,22 @@ export class DeferredWorktreeCoordinator {
   /** Read the current deferred state of `sessionId`, or null when none is active. */
   get(sessionId: string): DeferredWorktreeState | null {
     return this.slots.get(sessionId)?.state ?? null
+  }
+
+  /**
+   * Read the current deferred state of `sessionId`, consuming any buffered
+   * recent completion event so a GET -> EventSource handoff never drops it.
+   */
+  getSnapshot(sessionId: string): DeferredWorktreeSnapshot {
+    const state = this.slots.get(sessionId)?.state ?? null
+    const buffered = this.completedBuffer.get(sessionId)
+    if (buffered !== undefined) {
+      this.completedBuffer.delete(sessionId)
+      if (buffered.expiresAt > this.now()) {
+        return { state, completed: buffered.completed }
+      }
+    }
+    return { state }
   }
 
   /** Subscribe to live state/completion updates for `sessionId`. */
@@ -123,6 +147,7 @@ export class DeferredWorktreeCoordinator {
       throw Object.assign(new Error('Worktree creation is already in progress for this session'), { httpStatus: 409 })
     }
     const state: DeferredWorktreeState = { kind: 'armed', spec }
+    this.completedBuffer.delete(sessionId)
     this.slots.set(sessionId, { state, holding: false, decision: undefined, created: undefined })
     this.emit(sessionId, { state })
     return state
@@ -229,6 +254,7 @@ export class DeferredWorktreeCoordinator {
       this.slots.delete(sessionId)
       this.emit(sessionId, { state: null })
     }
+    this.completedBuffer.clear()
     await Promise.allSettled(this.pending)
   }
 
@@ -267,6 +293,13 @@ export class DeferredWorktreeCoordinator {
 
       const decision = await this.waitForDecision(slot, signal)
       if (decision === 'withdraw' || this.slots.get(sessionId) !== slot) {
+        if (decision === 'withdraw' && slot.created?.created === true && this.deps.onWithdrawCreated !== undefined) {
+          try {
+            await this.deps.onWithdrawCreated(slot.created, sessionId)
+          } catch {
+            // Best-effort notification/cleanup must not block releasing the waiting turn.
+          }
+        }
         this.clearSlot(sessionId, slot)
         return
       }
@@ -317,9 +350,16 @@ export class DeferredWorktreeCoordinator {
       ...(created.fetchWarning === undefined ? {} : { fetchWarning: created.fetchWarning }),
       ...(created.excludeWarning === undefined ? {} : { excludeWarning: created.excludeWarning }),
       ...(created.copyWarning === undefined ? {} : { copyWarning: created.copyWarning }),
+      ...(created.carryWarning === undefined ? {} : { carryWarning: created.carryWarning }),
+      ...(created.postCreateCommandWarning === undefined ? {} : { postCreateCommandWarning: created.postCreateCommandWarning }),
       ...(created.trackPrUrl === undefined ? {} : { trackPrUrl: created.trackPrUrl }),
     }
     this.slots.delete(sessionId)
+    this.pruneExpiredCompletions()
+    this.completedBuffer.set(sessionId, {
+      completed,
+      expiresAt: this.now() + DeferredWorktreeCoordinator.COMPLETED_TTL_MS,
+    })
     this.emit(sessionId, { state: null, completed })
   }
 
@@ -355,6 +395,17 @@ export class DeferredWorktreeCoordinator {
       } catch {
         // One broken stream listener must not break other observers.
       }
+    }
+  }
+
+  private now(): number {
+    return this.deps.now?.() ?? Date.now()
+  }
+
+  private pruneExpiredCompletions(): void {
+    const now = this.now()
+    for (const [id, entry] of this.completedBuffer) {
+      if (entry.expiresAt <= now) this.completedBuffer.delete(id)
     }
   }
 

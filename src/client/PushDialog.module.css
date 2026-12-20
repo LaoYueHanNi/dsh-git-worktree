@@ -210,6 +210,38 @@
   border-color: var(--dsw-alias-state-error-primary);
 }
 
+.editorFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.editorFooter .hint {
+  margin: 0;
+  min-width: 0;
+}
+
+.editorApply {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--dsw-radius-xs, 6px);
+  background: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-label-primary-foreground);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.editorApply:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -1px;
+}
+
 .commits {
   padding: 8px 10px 12px;
   min-height: 96px;

@@ -19,9 +19,9 @@ export const fetchHistory = (body: HistoryBody, signal: AbortSignal): Promise<Ca
 export const fetchAuthors = (body: AuthorsBody, signal: AbortSignal): Promise<Call<AuthorList>> => graphRead(ROUTE_AUTHORS, body, signal)
 export const fetchCommit = (repoPath: string, oid: string, signal: AbortSignal): Promise<Call<CommitDetail>> => graphRead(ROUTE_COMMIT, { repoPath, oid }, signal)
 import type {
-  ArmDeferredWorktreeBody, CreateBranchResult, CreateWorktreeResult, DeferredWorktreeActionBody, DeferredWorktreeSnapshot, DeleteBranchResult, EnsureDirectoryResult, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeResult, PathExistsResult, PrCheckoutBody, PrCheckoutResult, PrContextResult, PrResolveBody, PrResolveResult, PurgeDirectoryResult, RemoveWorktreeResult, RenameBranchResult, RepoStatus, RouteError, SetSessionDirectoryResult, SwitchResult, UpdateResult, WorktreesAllResult,
+  ArmDeferredWorktreeBody, CreateBranchResult, CreateWorktreeResult, DeferredWorktreeActionBody, DeferredWorktreeSnapshot, DeleteBranchResult, EnsureDirectoryResult, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeResult, MergeCleanupResult, PathExistsResult, PrCheckoutBody, PrCheckoutResult, PrContextResult, PrResolveBody, PrResolveResult, PurgeDirectoryResult, RemoveWorktreeResult, RenameBranchResult, RepoStatus, RestoreBranchResult, RouteError, SetSessionDirectoryResult, SwitchResult, UpdateResult, WorktreesAllResult,
 } from '../wire.ts'
-import { ROUTE_BRANCH, ROUTE_BRANCH_DELETE, ROUTE_BRANCH_RENAME, ROUTE_DEFERRED, ROUTE_DEFERRED_ACTION, ROUTE_DEFERRED_ARM, ROUTE_DEFERRED_EVENTS, ROUTE_ENSURE_DIRECTORY, ROUTE_EXISTS, ROUTE_FETCH, ROUTE_GROUP, ROUTE_HEAD, ROUTE_INSPECT, ROUTE_PR_CHECKOUT, ROUTE_PR_CONTEXT, ROUTE_PR_RESOLVE, ROUTE_PURGE, ROUTE_REMOVE, ROUTE_SESSION_CWD, ROUTE_STATUS, ROUTE_SWITCH, ROUTE_UPDATE, ROUTE_WORKTREE, ROUTE_WORKTREES_ALL } from '../wire.ts'
+import { ROUTE_BRANCH, ROUTE_BRANCH_DELETE, ROUTE_BRANCH_RENAME, ROUTE_BRANCH_RESTORE, ROUTE_DEFERRED, ROUTE_DEFERRED_ACTION, ROUTE_DEFERRED_ARM, ROUTE_DEFERRED_EVENTS, ROUTE_ENSURE_DIRECTORY, ROUTE_EXISTS, ROUTE_FETCH, ROUTE_GROUP, ROUTE_HEAD, ROUTE_INSPECT, ROUTE_MERGE_CLEANUP, ROUTE_PR_CHECKOUT, ROUTE_PR_CONTEXT, ROUTE_PR_RESOLVE, ROUTE_PURGE, ROUTE_REMOVE, ROUTE_SESSION_CWD, ROUTE_STATUS, ROUTE_SWITCH, ROUTE_UPDATE, ROUTE_WORKTREE, ROUTE_WORKTREES_ALL } from '../wire.ts'
 
 /** One route call outcome: the parsed body, or the error envelope text (+ optional structured code). */
 type Call<T> =
@@ -187,8 +187,16 @@ export async function fetchHead(path: string, signal?: AbortSignal): Promise<Cal
  * @param repoPath - absolute directory inside the repository.
  * @param branch - branch display name.
  */
-export function requestWorktree(repoPath: string, branch: string): Promise<Call<CreateWorktreeResult>> {
-  return post<CreateWorktreeResult>(ROUTE_WORKTREE, { repoPath, branch })
+export function requestWorktree(
+  repoPath: string,
+  branch: string,
+  options?: { readonly carryChanges?: boolean },
+): Promise<Call<CreateWorktreeResult>> {
+  return post<CreateWorktreeResult>(ROUTE_WORKTREE, {
+    repoPath,
+    branch,
+    ...(options?.carryChanges === true ? { carryChanges: true } : {}),
+  })
 }
 
 /**
@@ -203,7 +211,7 @@ export function requestWorktreeCutout(
   repoPath: string,
   branch: string,
   name?: string,
-  options?: { readonly random?: boolean },
+  options?: { readonly random?: boolean; readonly carryChanges?: boolean },
 ): Promise<Call<CreateWorktreeResult>> {
   const trimmed = name?.trim()
   return post<CreateWorktreeResult>(ROUTE_WORKTREE, {
@@ -212,6 +220,7 @@ export function requestWorktreeCutout(
     cutout: true,
     ...(trimmed !== undefined && trimmed !== '' ? { name: trimmed } : {}),
     ...(options?.random === true ? { random: true } : {}),
+    ...(options?.carryChanges === true ? { carryChanges: true } : {}),
   })
 }
 
@@ -289,13 +298,37 @@ export function requestRenameBranch(repoPath: string, name: string, newName: str
 }
 
 /**
- * Delete a LOCAL branch with the safe form (`git branch -d`); git refuses
- * unmerged commits and branches checked out in any worktree.
+ * Delete a LOCAL branch (`git branch -d` by default, or `-D` when `force: true`
+ * is explicitly confirmed after an unmerged warning).
  * @param repoPath - absolute directory inside the repository.
  * @param name - branch to delete.
+ * @param force - pass `true` after explicit user confirmation to force-delete.
  */
-export function requestDeleteBranch(repoPath: string, name: string): Promise<Call<DeleteBranchResult>> {
-  return post<DeleteBranchResult>(ROUTE_BRANCH_DELETE, { repoPath, name })
+export function requestDeleteBranch(repoPath: string, name: string, force = false): Promise<Call<DeleteBranchResult>> {
+  return post<DeleteBranchResult>(ROUTE_BRANCH_DELETE, {
+    repoPath,
+    name,
+    ...(force ? { force: true } : {}),
+  })
+}
+
+/**
+ * Restore a previously deleted local branch at a recorded tip OID.
+ */
+export function requestRestoreBranch(repoPath: string, name: string, oid: string): Promise<Call<RestoreBranchResult>> {
+  return post<RestoreBranchResult>(ROUTE_BRANCH_RESTORE, { repoPath, name, oid })
+}
+
+/**
+ * Fast-forward merge a linked worktree branch into the current checkout, then
+ * remove the worktree and delete its merged local branch.
+ */
+export function requestMergeCleanupWorktree(
+  repoPath: string,
+  worktreePath: string,
+  branch: string,
+): Promise<Call<MergeCleanupResult>> {
+  return post<MergeCleanupResult>(ROUTE_MERGE_CLEANUP, { repoPath, worktreePath, branch })
 }
 
 /**
@@ -350,8 +383,14 @@ export async function requestGroupWorktrees(paths: readonly string[]): Promise<C
  * (lost with the folder) and the branch's ahead count (kept).
  * @param path - absolute worktree directory.
  */
-export function requestInspectWorktree(path: string): Promise<Call<InspectWorktreeResult>> {
-  return post<InspectWorktreeResult>(ROUTE_INSPECT, { path })
+export function requestInspectWorktree(
+  path: string,
+  options?: { readonly includeMerged?: boolean },
+): Promise<Call<InspectWorktreeResult>> {
+  return post<InspectWorktreeResult>(ROUTE_INSPECT, {
+    path,
+    ...(options?.includeMerged === true ? { includeMerged: true } : {}),
+  })
 }
 
 /**

@@ -147,7 +147,12 @@ export function DeferredWorktreeDock({ sessionId, shouldProbeDeferred, onDeferre
 
     if (shouldProbeRef.current?.(sessionId) ?? true) {
       void fetchDeferredWorktree(sessionId).then((res) => {
-        if (active && res.ok && res.state !== null) applySnapshot({ state: res.state }, sessionId)
+        if (active && res.ok && (res.state !== null || res.completed !== undefined)) {
+          applySnapshot({
+            state: res.state,
+            ...(res.completed === undefined ? {} : { completed: res.completed }),
+          }, sessionId)
+        }
       })
     }
 
@@ -178,7 +183,12 @@ export function DeferredWorktreeDock({ sessionId, shouldProbeDeferred, onDeferre
     source.onerror = () => {
       // EventSource automatically reconnects; fetch once to avoid stale UI on brief drops.
       void fetchDeferredWorktree(sessionId).then((res) => {
-        if (active && res.ok) applySnapshot({ state: res.state }, sessionId)
+        if (active && res.ok) {
+          applySnapshot({
+            state: res.state,
+            ...(res.completed === undefined ? {} : { completed: res.completed }),
+          }, sessionId)
+        }
       })
     }
     return () => {
@@ -191,7 +201,12 @@ export function DeferredWorktreeDock({ sessionId, shouldProbeDeferred, onDeferre
     if (sessionId === undefined || acting) return
     setActing(true)
     void requestDeferredWorktreeAction(sessionId, action).then((res) => {
-      if (res.ok) applySnapshot({ state: res.state }, sessionId)
+      if (res.ok) {
+        applySnapshot({
+          state: res.state,
+          ...(res.completed === undefined ? {} : { completed: res.completed }),
+        }, sessionId)
+      }
     }).finally(() => {
       setActing(false)
     })

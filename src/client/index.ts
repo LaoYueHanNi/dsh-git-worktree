@@ -55,14 +55,14 @@ import { SidebarWorktreeHover, SidebarWorktreeTrailing } from './SidebarWorktree
 import { WorktreeActionHost } from './WorktreeActionHost.tsx'
 import type { WorktreeManagerFace } from './WorktreeManagerModal.tsx'
 import type { DeferredWorktreeCompleted, DeferredWorktreeSpec } from '../wire.ts'
-import { fetchDeferredWorktree, requestArmDeferredWorktree, requestDeferredWorktreeAction, requestGroupWorktrees, requestInspectWorktree, requestPathExists, requestPurgeDirectory, requestRemoveWorktree, requestSetSessionDirectory, requestWorktreesAll } from './api.ts'
+import { fetchDeferredWorktree, requestArmDeferredWorktree, requestDeferredWorktreeAction, requestDeleteBranch, requestGroupWorktrees, requestInspectWorktree, requestPathExists, requestPurgeDirectory, requestRemoveWorktree, requestSetSessionDirectory, requestWorktreesAll } from './api.ts'
 import { en, zh, type GitWorktreeKey } from './locales.ts'
 import { WorktreeToastHost } from './ToastHost.tsx'
 import { emitToast } from './toast-bus.ts'
 import { collectWorktreeOwnership, findReusableBlankSessionInWorktree, hasForgeManagedWorktree, resolveEffectiveSessionPath, selectSessionDirectory, type SessionListSnapshotLike, type SessionsDirectorySourceLike } from './session-directory.ts'
 import { createWorkspaceGitCache, type SnapshotObservable } from './workspace-git-cache.ts'
 import { pathKey, planPrune, runAutoPrune } from './worktree-prune.ts'
-import { removeWorktreeFully } from './worktree-remove-flow.ts'
+import { cleanupWorktreeAfterRemoval, removeWorktreeFully } from './worktree-remove-flow.ts'
 import { recordPruneRun } from './prune-history.ts'
 import type { AdoptWorktreeOptions, BranchChipInjected } from './slots.ts'
 
@@ -223,6 +223,40 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
 
   const gitCache = createWorkspaceGitCache()
   const armedDeferredSessions = new Set<string>()
+  const MAX_HANDLED_COMPLETIONS = 64
+  const handledCompletions = new Set<string>()
+  const completionKey = (sessionId: string, completed: DeferredWorktreeCompleted): string => [
+    sessionId,
+    pathKey(completed.path),
+    completed.branch,
+    completed.created ? '1' : '0',
+    completed.trackPrUrl ?? '',
+    completed.fetchWarning ?? '',
+    completed.excludeWarning ?? '',
+    completed.copyWarning ?? '',
+    completed.carryWarning ?? '',
+    completed.postCreateCommandWarning ?? '',
+  ].join('\0')
+  const clearHandledCompletions = (sessionId: string): void => {
+    const prefix = `${sessionId}\0`
+    for (const key of handledCompletions) {
+      if (key.startsWith(prefix)) handledCompletions.delete(key)
+    }
+  }
+  const markCompletionHandled = (key: string): boolean => {
+    if (handledCompletions.has(key)) {
+      handledCompletions.delete(key)
+      handledCompletions.add(key)
+      return false
+    }
+    handledCompletions.add(key)
+    while (handledCompletions.size > MAX_HANDLED_COMPLETIONS) {
+      const oldest = handledCompletions.values().next().value
+      if (oldest === undefined) break
+      handledCompletions.delete(oldest)
+    }
+    return true
+  }
 
   // Optional bridge to official `remote.forgePanel` (`cancelWorktree` & `track`),
   // using strict Cordis `ctx.inject` so hosts without `forge-bundle` stay unaffected.
@@ -251,6 +285,13 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     void cancel(sessionId).catch(() => {
       // Idempotent best-effort cleanup: already started or no open request is harmless.
     })
+  }
+  const clearPendingWorktreeRequests = async (sessionId: string): Promise<void> => {
+    cancelOfficialWorktree(sessionId as SessionId)
+    await requestDeferredWorktreeAction(sessionId, 'cancel').catch(() => {})
+    armedDeferredSessions.delete(sessionId)
+    clearHandledCompletions(sessionId)
+    notifyDeferredWorktreeState(sessionId, null)
   }
 
   /**
@@ -347,10 +388,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
         // Withdraw any pending official or plugin deferred worktree request on
         // this reused blank session so sending the first message never creates
         // another worktree inside the directory we are switching into.
-        cancelOfficialWorktree(blankId)
-        await requestDeferredWorktreeAction(options.reuseBlankSessionId, 'cancel').catch(() => {})
-        armedDeferredSessions.delete(options.reuseBlankSessionId)
-        notifyDeferredWorktreeState(options.reuseBlankSessionId, null)
+        await clearPendingWorktreeRequests(options.reuseBlankSessionId)
         const moved = await requestSetSessionDirectory(options.reuseBlankSessionId, path)
         if (!moved.ok) throw new Error(moved.error)
         bindPrIfRequested(blankId)
@@ -377,7 +415,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
             )
             if (reusableBlank !== undefined) {
               const reusableId = reusableBlank as SessionId
-              cancelOfficialWorktree(reusableId)
+              await clearPendingWorktreeRequests(reusableBlank)
               uiWs.openSession(reusableId)
               bindPrIfRequested(reusableId)
               void gitCache.refresh([path])
@@ -422,6 +460,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       })
       if (!armed.ok) throw new Error(armed.error)
       armedDeferredSessions.add(targetSessionId)
+      clearHandledCompletions(targetSessionId)
       notifyDeferredWorktreeState(targetSessionId, armed.state)
     }
 
@@ -513,6 +552,21 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
         },
       )
     },
+    cleanupWorktreeDsh: async (path) => {
+      const facts = ownershipFacts(path)
+      await cleanupWorktreeAfterRemoval(
+        {
+          archiveSession: (sessionId) => ctx.workspaces.archiveSession(sessionId as SessionId),
+          deleteWorkspace: (workspaceId) => ctx.workspaces.delete(workspaceId as WorkspaceId),
+        },
+        {
+          ...facts.workspaceId === undefined ? {} : { workspaceId: facts.workspaceId },
+          archiveSessionIds: facts.archiveIds,
+        },
+      )
+      gitCache.invalidate(path)
+    },
+    onWorktreeRemoved: (path) => { gitCache.invalidate(path) },
     openGraphByDefault: () => {
       if (openGraphRef !== undefined) return openGraphRef.get() === true
       const section = groupingForm.getSnapshot()
@@ -636,12 +690,9 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   // Composer-top dock card for deferred worktree creation in shared-workspace
   // mode: shows armed status (with Cancel), live creation steps, and failure
   // recovery (Retry / Continue without worktree).
-  const handledCompletions = new Set<string>()
   const onDeferredCompleted = (sessionId: string, completed: DeferredWorktreeCompleted): void => {
     armedDeferredSessions.delete(sessionId)
-    const key = `${sessionId}\0${pathKey(completed.path)}`
-    if (handledCompletions.has(key)) return
-    handledCompletions.add(key)
+    if (!markCompletionHandled(completionKey(sessionId, completed))) return
     const sessionsApi = ctx.sessions as typeof ctx.sessions & {
       refreshProjections?: (id: SessionId) => Promise<void>
     }
@@ -654,6 +705,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     if (completed.fetchWarning !== undefined) emitToast(t('fetchWarning', { message: completed.fetchWarning }))
     if (completed.excludeWarning !== undefined) emitToast(t('excludeWarning', { message: completed.excludeWarning }))
     if (completed.copyWarning !== undefined) emitToast(t('copyWarning', { message: completed.copyWarning }))
+    if (completed.carryWarning !== undefined) emitToast(t('carryWarning', { message: completed.carryWarning }))
+    if (completed.postCreateCommandWarning !== undefined) emitToast(t('postCreateCommandWarning', { message: completed.postCreateCommandWarning }))
     const prune = chipInjected().pruneWorktrees
     if (prune !== undefined) {
       void prune(completed.path).then((report) => {
@@ -669,7 +722,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     order: 5,
     locale: NS,
     inject: () => ({
-      shouldProbeDeferred: (sessionId: string) => readSwitchSessionDirectory() || armedDeferredSessions.has(sessionId),
+      shouldProbeDeferred: (sessionId: string) => sessionId.trim().length > 0,
       onDeferredCompleted,
     }),
   }, DeferredWorktreeDock))
@@ -779,10 +832,14 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       if (!result.ok) throw new Error(result.error)
       return { legacyRoot: result.legacyRoot, legacyRootExists: result.legacyRootExists }
     },
-    inspectWorktree: async (path) => {
-      const result = await requestInspectWorktree(path)
+    inspectWorktree: async (path, options) => {
+      const result = await requestInspectWorktree(path, options)
       if (!result.ok) throw new Error(result.error)
-      return { dirty: result.dirty, ahead: result.ahead }
+      return {
+        dirty: result.dirty,
+        ahead: result.ahead,
+        ...(result.merged === undefined ? {} : { merged: result.merged }),
+      }
     },
     workspaces: () => ctx.workspaces.list.getSnapshot().items.map(workspace => ({
       workspaceId: workspace.workspaceId as string,
@@ -802,6 +859,10 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     archivedSessionIds: () => ctx.workspaces.list.getSnapshot().archivedSessionIds,
     removeWorktree: async (path, force) => {
       const result = await requestRemoveWorktree(path, force)
+      if (!result.ok) throw new Error(result.error)
+    },
+    deleteBranch: async (repoPath, name, force = false) => {
+      const result = await requestDeleteBranch(repoPath, name, force)
       if (!result.ok) throw new Error(result.error)
     },
     probeDirectories: async (paths) => {

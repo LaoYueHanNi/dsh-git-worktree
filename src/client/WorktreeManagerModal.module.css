@@ -20,6 +20,12 @@
   gap: 8px;
 }
 
+.toolbarActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .scopeBar {
   display: flex;
   align-items: center;
@@ -330,4 +336,69 @@
 .remove:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.cleanDialog.cleanDialog {
+  width: min(520px, 100%);
+}
+
+.cleanBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cleanDesc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.cleanList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(300px, 40vh);
+  overflow-y: auto;
+}
+
+.cleanItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.cleanItemHead {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.cleanRepo {
+  color: var(--dsw-alias-label-secondary);
+  flex-shrink: 0;
+}
+
+.cleanSep {
+  color: var(--dsw-alias-label-dimmed);
+  flex-shrink: 0;
+}
+
+.cleanBranch {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

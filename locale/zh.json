@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "dsh git 工作树",
-    "description": "输入框工具行的分支菜单：查看并原地切换分支，右键新建、重命名、删除或推送，在提交图谱里浏览历史；空白会话勾选「工作树」，新会话就在仓库内的独立 Git 工作树中开始。",
+    "description": "输入框工具行的 IDEA 风格分支菜单、全历史搜索提交图谱、安全推送、一键检出 GitHub/GitLab/Gitea/Gitee PR/MR，以及支持带入未提交改动、合并清理与批量回收的完整 Git 工作树闭环。",
     "detail": "docs/DETAIL.zh.md"
   }
 }

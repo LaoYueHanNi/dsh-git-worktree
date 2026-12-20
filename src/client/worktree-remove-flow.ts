@@ -10,6 +10,39 @@
  * @module git-worktree/client/worktree-remove-flow
  */
 
+import { requestDeleteBranch } from './api.ts'
+
+/** Outcome of attempting to delete a local branch after its worktree is gone. */
+export type DeleteBranchAfterRemovalResult =
+  | { readonly kind: 'deleted'; readonly oid?: string }
+  | { readonly kind: 'unmerged'; readonly ahead?: number; readonly error: string }
+  | { readonly kind: 'failed'; readonly error: string }
+
+/**
+ * Attempt to delete a local branch after its linked worktree has been removed.
+ * Distinguishes unmerged `-d` refusals (`branch_not_merged`) so callers can
+ * prompt for explicit `-D` confirmation.
+ */
+export async function deleteBranchAfterRemoval(
+  repoRoot: string,
+  branch: string,
+  force = false,
+): Promise<DeleteBranchAfterRemovalResult> {
+  const res = await requestDeleteBranch(repoRoot, branch, force)
+  if (res.ok) {
+    return res.oid === undefined ? { kind: 'deleted' } : { kind: 'deleted', oid: res.oid }
+  }
+  if (res.code === 'branch_not_merged') {
+    const ahead = typeof res.params?.ahead === 'number' ? res.params.ahead : undefined
+    return {
+      kind: 'unmerged',
+      ...(ahead === undefined ? {} : { ahead }),
+      error: res.error,
+    }
+  }
+  return { kind: 'failed', error: res.error }
+}
+
 /** The browser-side actions the flow needs. Structural minimums so callers
  * pass their injected faces directly. */
 export interface WorktreeRemoveDeps {
@@ -44,6 +77,29 @@ export interface WorktreeRemoveTarget {
    * archiving and an Ungrouped blank stays hidden anyway, while subagent
    * rows are never the user's to manage here). */
   readonly archiveSessionIds?: readonly string[]
+  /** Optional cascade local branch deletion flags (used when callers invoke
+   * {@link runWorktreeRemoval}). */
+  readonly deleteBranch?: boolean
+  readonly repoRoot?: string
+  readonly branch?: string | null
+  readonly forceDeleteBranch?: boolean
+}
+
+/**
+ * Execute only the DSH-side cleanup after a worktree has already been removed
+ * on disk (e.g. by `/merge-cleanup`): archive associated sessions and drop the
+ * standalone workspace registration without issuing another git remove.
+ */
+export async function cleanupWorktreeAfterRemoval(
+  deps: Pick<WorktreeRemoveDeps, 'archiveSession' | 'deleteWorkspace'>,
+  target: Pick<WorktreeRemoveTarget, 'workspaceId' | 'archiveSessionIds'>,
+): Promise<void> {
+  for (const sessionId of target.archiveSessionIds ?? []) {
+    await deps.archiveSession(sessionId).catch((reason: unknown) => {
+      console.warn('session archive rejected during worktree removal:', reason)
+    })
+  }
+  if (target.workspaceId !== undefined) await deps.deleteWorkspace(target.workspaceId)
 }
 
 /**
@@ -61,10 +117,31 @@ export async function removeWorktreeFully(deps: WorktreeRemoveDeps, target: Work
     const probe = await deps.probeDirectories([target.path]).catch(() => undefined)
     if (probe?.exists[target.path] !== false) throw reason
   }
-  for (const sessionId of target.archiveSessionIds ?? []) {
-    await deps.archiveSession(sessionId).catch((reason: unknown) => {
-      console.warn('session archive rejected during worktree removal:', reason)
-    })
+  await cleanupWorktreeAfterRemoval(deps, target)
+}
+
+/**
+ * Remove a worktree completely and optionally cascade-delete its local branch.
+ */
+export async function runWorktreeRemoval(
+  deps: WorktreeRemoveDeps,
+  target: WorktreeRemoveTarget,
+): Promise<{ readonly branchResult?: DeleteBranchAfterRemovalResult }> {
+  await removeWorktreeFully(deps, target)
+  if (
+    target.deleteBranch === true
+    && target.repoRoot !== undefined
+    && target.repoRoot !== ''
+    && target.branch !== undefined
+    && target.branch !== null
+    && target.branch !== ''
+  ) {
+    const branchResult = await deleteBranchAfterRemoval(
+      target.repoRoot,
+      target.branch,
+      target.forceDeleteBranch === true,
+    )
+    return { branchResult }
   }
-  if (target.workspaceId !== undefined) await deps.deleteWorkspace(target.workspaceId)
+  return {}
 }

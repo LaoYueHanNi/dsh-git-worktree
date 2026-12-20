@@ -322,4 +322,73 @@ describe('CardForm keep-cap staging', () => {
       failed: true,
     })
   })
+
+  it('stages postCreateCommand, trims on save, detects dirty, and discards cleanly', async () => {
+    const scope = new FakeScope({})
+    const form = new CardForm(scope)
+    const store = form.bind()
+    expect(store.getSnapshot().postCreateCommandText).toBe('')
+    expect(store.getSnapshot().dirty).toBe(false)
+
+    form.actions().editPostCreateCommand('   ')
+    expect(store.getSnapshot().dirty).toBe(false)
+
+    form.actions().editPostCreateCommand('  pnpm install  ')
+    expect(store.getSnapshot()).toMatchObject({
+      postCreateCommandText: '  pnpm install  ',
+      dirty: true,
+    })
+
+    form.actions().discard()
+    expect(store.getSnapshot()).toMatchObject({
+      postCreateCommandText: '',
+      dirty: false,
+    })
+
+    form.actions().editPostCreateCommand('  pnpm install --frozen-lockfile  ')
+    await form.actions().save()
+    expect(scope.writes).toEqual([
+      { op: 'set', field: 'postCreateCommand', value: 'pnpm install --frozen-lockfile' },
+    ])
+    expect(store.getSnapshot()).toMatchObject({
+      postCreateCommandText: 'pnpm install --frozen-lockfile',
+      dirty: false,
+      failed: false,
+    })
+  })
+
+  it('retains only the failed field draft on partial save failure', async () => {
+    const scope = new FakeScope({})
+    const realSet = scope.set.bind(scope)
+    scope.set = async (field, value) => {
+      if (field === 'postCreateCommand') {
+        throw new Error('command write failed')
+      }
+      return realSet(field, value)
+    }
+    const form = new CardForm(scope)
+    const store = form.bind()
+
+    form.actions().editKeepWorktrees('15')
+    form.actions().editPostCreateCopyFiles('.env')
+    form.actions().editPostCreateCommand('pnpm i')
+    await form.actions().save()
+
+    expect(store.getSnapshot()).toMatchObject({
+      keepWorktreesText: '15',
+      postCreateCopyFilesText: '.env',
+      postCreateCommandText: 'pnpm i',
+      dirty: true,
+      failed: true,
+    })
+    // Succeeding fields were persisted and cleared; discarding now only reverts the failed command draft
+    form.actions().discard()
+    expect(store.getSnapshot()).toMatchObject({
+      keepWorktreesText: '15',
+      postCreateCopyFilesText: '.env',
+      postCreateCommandText: '',
+      dirty: false,
+      failed: false,
+    })
+  })
 })

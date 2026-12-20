@@ -6,8 +6,8 @@
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readdirSync } from 'node:fs'
-import { appendFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync, readdirSync, realpathSync } from 'node:fs'
+import { appendFile, copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { generateRandomBranchName, localBranchName } from './normalize.js'
 import { stripProgress } from './progress.js'
@@ -30,8 +30,14 @@ export interface ExecOptions {
   timeoutMs?: number
   nonInteractive?: boolean
   /** Live run: git's stdout and stderr text, chunk by chunk as it is written.
-   * Any of the three live options moves the run onto a streaming spawn. */
+   * Any of the live options moves the run onto a streaming spawn. */
   onOutput?: (chunk: string) => void
+  /** Live run: stream stdout chunks directly to the caller without retaining
+   * them in the returned `stdout` string (prevents maxBuffer crashes on huge
+   * `git log` / `git ls-tree` output). */
+  onStdout?: (chunk: string) => void
+  /** Maximum buffered stdout size in bytes for buffered/live runs (default 16 MiB). */
+  maxBufferBytes?: number
   /** Live run: aborting kills git and its transport children and answers
    * `cancelled`. */
   signal?: AbortSignal
@@ -85,20 +91,43 @@ export interface RepoFacts {
 /** Appended to the stderr of a run that was killed for taking too long. */
 const TIMED_OUT = 'Git command timed out; check the remote before retrying.'
 
-/** Environment of one run: `nonInteractive` stops git (and its credential
- * helper) from waiting on a prompt nobody can answer. */
-function execEnv(options: ExecOptions): { env: NodeJS.ProcessEnv } | Record<string, never> {
-  return options.nonInteractive ? { env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } } : {}
+/** Default stdout buffer cap (16 MiB) for plain and streaming runs. */
+const DEFAULT_MAX_BUFFER = 16 * 1024 * 1024
+
+/** Environment of one run: always force English git diagnostic output
+ * (`LC_MESSAGES=C`, `LANGUAGE=en`) while keeping `LC_CTYPE` intact for UTF-8
+ * paths and commit messages; `nonInteractive` additionally prevents credential
+ * helpers from hanging on a prompt nobody can answer. */
+export function execEnv(options: Pick<ExecOptions, 'nonInteractive'>): { env: NodeJS.ProcessEnv } {
+  return {
+    env: {
+      ...process.env,
+      LC_MESSAGES: 'C',
+      LANGUAGE: 'en',
+      ...(options.nonInteractive ? { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } : {}),
+    },
+  }
 }
 
 /** Real executor over node:child_process: a buffered run with a hard timeout,
- * or — when the caller asks for live output / cancellation — a streaming one. */
+ * or — when the caller asks for live output / streaming / cancellation — a
+ * streaming spawn. */
 export function childProcessExec(file: string, args: readonly string[], options: ExecOptions): Promise<ExecResult> {
-  if (options.onOutput !== undefined || options.signal !== undefined || options.idleTimeoutMs !== undefined) {
+  if (
+    options.onOutput !== undefined
+    || options.onStdout !== undefined
+    || options.signal !== undefined
+    || options.idleTimeoutMs !== undefined
+  ) {
     return liveProcessExec(file, args, options)
   }
   return new Promise((resolvePromise) => {
-    execFile(file, args, { cwd: options.cwd, encoding: 'utf8', timeout: options.timeoutMs ?? 20_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024,
+    execFile(file, args, {
+      cwd: options.cwd,
+      encoding: 'utf8',
+      timeout: options.timeoutMs ?? 20_000,
+      windowsHide: true,
+      maxBuffer: options.maxBufferBytes ?? DEFAULT_MAX_BUFFER,
       ...execEnv(options),
     }, (error, stdout, stderr) => {
       // execFile reports any failure (non-zero exit, spawn error, timeout) as
@@ -109,10 +138,7 @@ export function childProcessExec(file: string, args: readonly string[], options:
   })
 }
 
-/** What a live run keeps of each stream: git's progress redraws can run to
- * megabytes, but only the head of stdout and the tail of stderr (where the
- * failure is) are ever read back. */
-const STDOUT_KEEP = 1024 * 1024
+/** What a live run keeps of stderr (the tail is where git prints errors). */
 const STDERR_KEEP = 256 * 1024
 
 /**
@@ -173,10 +199,15 @@ function liveProcessExec(file: string, args: readonly string[], options: ExecOpt
     if (options.timeoutMs !== undefined) hardTimer = setTimeout(() => { timedOut = true; stop() }, options.timeoutMs)
     armIdle()
 
+    const stdoutKeep = options.maxBufferBytes ?? DEFAULT_MAX_BUFFER
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => {
-      if (stdout.length < STDOUT_KEEP) stdout += chunk
+      if (options.onStdout !== undefined) {
+        options.onStdout(chunk)
+      } else if (stdout.length < stdoutKeep) {
+        stdout += chunk
+      }
       armIdle()
       options.onOutput?.(chunk)
     })
@@ -526,7 +557,8 @@ export async function cutoutBranchName(
   // containing '/' survives.
   const free = (candidate: string): boolean =>
     !locals.has(candidate) && !(folderTaken?.(candidate) ?? false)
-  const stem = `${base}-wt`
+  const shortBase = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(base) ? base.slice(0, 7) : base
+  const stem = `${shortBase}-wt`
   if (free(stem)) return stem
   for (let i = 2; ; i += 1) {
     const candidate = `${stem}${i}`
@@ -553,7 +585,7 @@ export async function randomCutoutBranchName(
 ): Promise<string> {
   const out = await git(exec, repoRoot, ['for-each-ref', 'refs/heads', '--format=%(refname:short)'])
   const locals = new Set(out.split('\n').map(l => l.trim()).filter(l => l !== ''))
-  let stem = base
+  let stem = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(base) ? base.slice(0, 7) : base
   if (base !== 'HEAD' && !locals.has(base) && base.includes('/')) {
     const remoteOut = await gitMaybe(exec, repoRoot, ['for-each-ref', `refs/remotes/${base}`, '--format=%(refname:short)'])
     if (remoteOut !== undefined && remoteOut.trim() !== '') {
@@ -661,21 +693,223 @@ export async function renameBranch(exec: Exec, repoRoot: string, name: string, n
   return newName
 }
 
+const BRANCH_OID = /^[0-9a-f]{7,64}$/i
+
 /**
- * Delete a LOCAL branch (`git branch -d`, the SAFE form): git refuses a
- * branch with unmerged commits ("not fully merged") and one checked out in
- * any worktree — both caller-side state, mapped to 400 by the route. No
- * `-D` force variant on purpose: a menu click must never discard commits
- * (the terminal is the place for deliberate force-deletes). Runs at the
- * repository root; remote branches are not ours to delete.
- * @param exec - executor seam.
- * @param repoRoot - main worktree directory.
- * @param name - branch to delete.
- * @returns the name of the branch that was deleted.
+ * Delete a LOCAL branch (`git branch -d` by default, or `-D` when `force` is
+ * explicitly requested after user confirmation). Runs at the repository root;
+ * remote branches are not ours to delete.
  */
-export async function deleteBranch(exec: Exec, repoRoot: string, name: string): Promise<string> {
-  await git(exec, repoRoot, ['branch', '-d', name])
+export async function deleteBranch(exec: Exec, repoRoot: string, name: string, force = false): Promise<string> {
+  await git(exec, repoRoot, ['branch', force ? '-D' : '-d', name])
   return name
+}
+
+/**
+ * Delete a LOCAL branch and capture its tip OID for one-click undo restore.
+ * Reads the full OID before deletion when available, falling back to parsing
+ * git's `Deleted branch <name> (was <sha>).` stdout so mock executors without
+ * `rev-parse` stay compatible.
+ */
+export async function deleteBranchWithOid(
+  exec: Exec,
+  repoRoot: string,
+  name: string,
+  force = false,
+): Promise<{ branch: string; oid?: string }> {
+  let preOid: string | undefined
+  try {
+    const raw = await gitMaybe(exec, repoRoot, ['rev-parse', '--verify', '--end-of-options', `refs/heads/${name}`])
+    const trimmed = raw?.trim()
+    if (trimmed !== undefined && BRANCH_OID.test(trimmed)) preOid = trimmed
+  } catch {
+    // Optional pre-probe; fall back to parsing git branch -d/-D stdout.
+  }
+  const stdout = await git(exec, repoRoot, ['branch', force ? '-D' : '-d', name])
+  const parsed = /\(was ([0-9a-f]{7,64})\)/i.exec(stdout)?.[1]
+  const oid = preOid ?? parsed
+  return oid === undefined ? { branch: name } : { branch: name, oid }
+}
+
+/**
+ * Restore a previously deleted local branch at a recorded commit OID.
+ * Deliberately uses `git branch` without `-f` so an existing branch is never
+ * overwritten.
+ */
+export async function restoreBranch(exec: Exec, repoRoot: string, name: string, oid: string): Promise<{ branch: string; oid: string }> {
+  if (!BRANCH_OID.test(oid)) {
+    throw new GitError(['branch', name, oid], 1, `Invalid commit OID "${oid}"`)
+  }
+  await git(exec, repoRoot, ['branch', '--', name, oid])
+  return { branch: name, oid }
+}
+
+/**
+ * Fast-forward merge `branch` into the current checkout at `toplevel`.
+ * Uses `--ff-only` so diverged histories or dirty conflicts abort cleanly
+ * without leaving merge state or modifying files.
+ */
+export async function fastForwardMergeBranch(
+  exec: Exec,
+  toplevel: string,
+  branch: string,
+): Promise<{ targetBranch: string; before: string; after: string }> {
+  const before = (await git(exec, toplevel, ['rev-parse', 'HEAD'])).trim()
+  const targetBranch = (await gitMaybe(exec, toplevel, ['branch', '--show-current']))?.trim() ?? ''
+  if (targetBranch === '') {
+    throw new GitError(['merge', '--ff-only', branch], 1, 'HEAD is detached; switch to a local branch before merging')
+  }
+  await git(exec, toplevel, ['merge', '--ff-only', `refs/heads/${branch}`])
+  const after = (await git(exec, toplevel, ['rev-parse', 'HEAD'])).trim()
+  return { targetBranch, before, after }
+}
+
+/**
+ * Check whether local `branch` is already an ancestor of `repoRoot`'s HEAD.
+ * Returns `true` when merged, `false` when unmerged, or `undefined` when
+ * git cannot answer (e.g. unborn HEAD or missing branch).
+ */
+export async function isBranchMergedIntoHead(exec: Exec, repoRoot: string, branch: string): Promise<boolean | undefined> {
+  try {
+    const res = await exec('git', ['merge-base', '--is-ancestor', `refs/heads/${branch}`, 'HEAD'], { cwd: repoRoot })
+    if (res.code === 0) return true
+    if (!/\b(?:fatal|error|not a valid object|not a git repository)\b/i.test(res.stderr)) return false
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Count commits in `branch` not yet reachable from `repoRoot`'s HEAD. */
+export async function countBranchAheadOfHead(exec: Exec, repoRoot: string, branch: string): Promise<number | undefined> {
+  try {
+    const out = await gitMaybe(exec, repoRoot, ['rev-list', '--count', `HEAD..refs/heads/${branch}`])
+    if (out === undefined) return undefined
+    const parsed = Number(out.trim())
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Copy uncommitted working-tree changes (tracked diff + non-ignored untracked
+ * files) from `sourceDir` into `targetDir` without modifying or stashing
+ * `sourceDir`. Returns a concise warning string on partial failure, or
+ * undefined when everything succeeded (or there were no changes to carry).
+ */
+export async function carryUncommittedChanges(
+  exec: Exec,
+  sourceDir: string,
+  targetDir: string,
+): Promise<string | undefined> {
+  if (resolve(sourceDir) === resolve(targetDir)) return undefined
+  const warnings: string[] = []
+  let patchPath: string | undefined
+  try {
+    const diffRes = await exec('git', ['diff', '--binary', 'HEAD'], { cwd: sourceDir, maxBufferBytes: 32 * 1024 * 1024 })
+    if (diffRes.code === 0 && diffRes.stdout.length > 0) {
+      patchPath = join(targetDir, `.dsh-carry-${randomUUID()}.patch`)
+      await writeFile(patchPath, diffRes.stdout, 'utf8')
+      const applyRes = await exec('git', ['apply', '--whitespace=nowarn', patchPath], { cwd: targetDir })
+      if (applyRes.code !== 0) {
+        // Retry with 3-way fallback if target base differs slightly.
+        const fallbackRes = await exec('git', ['apply', '--3way', '--whitespace=nowarn', patchPath], { cwd: targetDir })
+        if (fallbackRes.code !== 0) {
+          warnings.push(`patch apply failed: ${(fallbackRes.stderr || applyRes.stderr).trim().split('\n')[0] ?? 'unknown error'}`)
+        }
+      }
+    }
+  } catch (error) {
+    warnings.push(`diff carry failed: ${error instanceof Error ? error.message : String(error)}`)
+  } finally {
+    if (patchPath !== undefined) {
+      await rm(patchPath, { force: true }).catch(() => {})
+    }
+  }
+
+  try {
+    const untrackedRes = await exec('git', ['ls-files', '--others', '--exclude-standard', '-z'], { cwd: sourceDir })
+    if (untrackedRes.code === 0 && untrackedRes.stdout.length > 0) {
+      for (const rel of untrackedRes.stdout.split('\0')) {
+        if (rel === '' || rel.startsWith('.dsh/') || rel === '.dsh' || rel.startsWith('.agents/')) continue
+        const src = join(sourceDir, rel)
+        const dst = join(targetDir, rel)
+        if (existsSync(dst)) continue
+        try {
+          const info = await stat(src)
+          if (!info.isFile()) continue
+          await mkdir(dirname(dst), { recursive: true })
+          await copyFile(src, dst)
+        } catch (error) {
+          warnings.push(`${rel}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    }
+  } catch (error) {
+    warnings.push(`untracked copy failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  if (warnings.length === 0) return undefined
+  return warnings.slice(0, 3).join('; ') + (warnings.length > 3 ? ` (+${warnings.length - 3})` : '')
+}
+
+/**
+ * Run a user-configured global post-create shell command inside a freshly
+ * created worktree with a bounded timeout. Never throws — returns a concise
+ * warning summary on non-zero exit or timeout so the worktree stays usable.
+ */
+export async function runPostCreateCommand(
+  command: string | undefined,
+  worktreePath: string,
+  timeoutMs = 60_000,
+): Promise<string | undefined> {
+  const trimmed = command?.trim()
+  if (trimmed === undefined || trimmed === '') return undefined
+  return new Promise((resolvePromise) => {
+    const child = spawn(trimmed, {
+      cwd: worktreePath,
+      shell: true,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+    })
+    let stderr = ''
+    let stdout = ''
+    let timedOut = false
+    let settled = false
+    const finish = (warning: string | undefined): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolvePromise(warning)
+    }
+    const timer = setTimeout(() => {
+      timedOut = true
+      killProcessTree(child)
+    }, timeoutMs)
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      if (stdout.length < 4096) stdout += chunk
+    })
+    child.stderr.on('data', (chunk: string) => {
+      if (stderr.length < 4096) stderr += chunk
+    })
+    child.on('error', (error) => finish(`postCreateCommand failed: ${error.message}`))
+    child.on('close', (code) => {
+      if (timedOut) {
+        finish(`postCreateCommand timed out after ${Math.round(timeoutMs / 1000)}s`)
+        return
+      }
+      if (code !== 0) {
+        const detail = (stderr.trim() || stdout.trim()).split('\n').filter(Boolean).slice(-2).join(' | ').slice(0, 240)
+        finish(detail ? `postCreateCommand exited ${code ?? 1}: ${detail}` : `postCreateCommand exited ${code ?? 1}`)
+        return
+      }
+      finish(undefined)
+    })
+  })
 }
 
 /**
@@ -885,41 +1119,42 @@ export async function removeWorktree(
 ): Promise<{ path: string; pruned: boolean }> {
   const target = normalize(worktreePath)
   const worktrees = await listWorktrees(exec, repoRoot)
-  const registered = worktrees.find(w => w.path === target)
+  let registered = worktrees.find(w => w.path === target)
+  if (registered === undefined) {
+    try {
+      const realTarget = normalize(realpathSync(target))
+      registered = worktrees.find((w) => {
+        if (w.path === realTarget) return true
+        try { return normalize(realpathSync(w.path)) === realTarget } catch { return false }
+      })
+    } catch {
+      // Directory may already be gone (stale registration); keep undefined.
+    }
+  }
   if (registered === undefined) {
     throw new GitError(['worktree', 'remove'], 1, `"${target}" is not a registered worktree of this repository`)
   }
+  const effectiveTarget = registered.path
   if (registered.main) {
     throw new GitError(['worktree', 'remove'], 1, 'cannot remove the main worktree')
   }
-  if (!dirExists(target)) {
+  if (!dirExists(effectiveTarget)) {
     // Stale registration: the folder is already gone, so removal means
     // clearing git's administrative record — exactly what prune does.
     await git(exec, repoRoot, ['worktree', 'prune'])
-    return { path: target, pruned: true }
+    return { path: effectiveTarget, pruned: true }
   }
   try {
-    await git(exec, repoRoot, force ? ['worktree', 'remove', '--force', target] : ['worktree', 'remove', target])
-    return { path: target, pruned: false }
+    await git(exec, repoRoot, force ? ['worktree', 'remove', '--force', effectiveTarget] : ['worktree', 'remove', effectiveTarget])
+    return { path: effectiveTarget, pruned: false }
   } catch (error) {
-    // Windows: git often unregisters the worktree and empties the tree,
-    // then fails a deletion — the last rmdir lost to an open handle
-    // (`Permission denied`, a process holding the folder as cwd), or an
-    // unlink hit a deep path past the 260-char limit (`Filename too long`,
-    // node_modules chains). `--force` does not help — that flag only
-    // bypasses dirty/lock checks, not OS handles. Relist from `repoRoot`
-    // (the main checkout, which still has `.git`); listing from the target
-    // path would throw "not a git repository" once git has stripped its
-    // `.git`. If the registration is already gone, the git side is done;
-    // sweep the leftover and succeed so the DSH archive+unregister half
-    // can run. A still-occupied leftover (files remain) is a real refusal.
     if (!(error instanceof GitError) || !isDirBusyGitError(error)) throw error
-    const remaining = (await listWorktrees(exec, repoRoot)).find(w => w.path === target)
+    const remaining = (await listWorktrees(exec, repoRoot)).find(w => w.path === effectiveTarget)
     if (remaining !== undefined) throw error
-    if (!dirExists(target)) return { path: target, pruned: false }
-    const leftover = await sweepDir(target)
+    if (!dirExists(effectiveTarget)) return { path: effectiveTarget, pruned: false }
+    const leftover = await sweepDir(effectiveTarget)
     if (leftover === 'occupied') throw error
-    return { path: target, pruned: false }
+    return { path: effectiveTarget, pruned: false }
   }
 }
 
@@ -1349,14 +1584,32 @@ async function assertNoUntrackedOrIgnoredOverwriteCollision(
   const ignoredEntries = ignoredRaw.split('\0').filter(Boolean)
   if (untracked.length === 0 && ignoredEntries.length === 0) return
 
-  const treeRaw = await git(exec, worktreePath, ['ls-tree', '-r', '--name-only', '-z', commitSha])
   const targetFiles = new Set<string>()
   const targetDirs = new Set<string>()
-  for (const entry of treeRaw.split('\0')) {
-    if (entry === '') continue
+  const ingestEntry = (entry: string): void => {
+    if (entry === '') return
     const norm = normalizeGitPathForCollision(entry)
     targetFiles.add(norm)
     addPathAncestors(targetDirs, norm)
+  }
+  let streamed = false
+  let carry = ''
+  const treeResult = await exec('git', ['ls-tree', '-r', '--name-only', '-z', commitSha], {
+    cwd: worktreePath,
+    timeoutMs: 30_000,
+    onStdout: (chunk) => {
+      streamed = true
+      carry += chunk
+      const parts = carry.split('\0')
+      carry = parts.pop() ?? ''
+      for (const entry of parts) ingestEntry(entry)
+    },
+  })
+  if (treeResult.code !== 0) throw new GitError(['ls-tree', '-r', '--name-only', '-z', commitSha], treeResult.code, treeResult.stderr)
+  if (streamed) {
+    if (carry !== '') ingestEntry(carry)
+  } else {
+    for (const entry of treeResult.stdout.split('\0')) ingestEntry(entry)
   }
 
   for (const file of untracked) {

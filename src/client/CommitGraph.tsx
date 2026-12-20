@@ -1,16 +1,31 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { IconCloseOutlineRegular, IconPanelLeftOutlineRegular, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  IconBranchOutlineRegular,
+  IconCloseOutlineRegular,
+  IconCopyOutlineRegular,
+  IconPanelLeftOutlineRegular,
+  IconProjectAddOutlineRegular,
+  IconRefreshOutlineRegular,
+  IconRightUpOutlineRegular,
+  writeClipboard,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { CommitDetail, CommitHistory } from '../wire.ts'
+import type { CommitDetail, CommitHistory, HistoryCommit } from '../wire.ts'
 import { authorEpoch, cachedAuthors, forgetAuthors, rememberAuthors } from './author-cache.ts'
 import { fetchAuthors, fetchCommit, fetchHistory } from './api.ts'
-import { filterCommits, layoutCommits, shouldAutoLoadHistory, type GraphRow } from './commit-graph.ts'
+import { filterCommits, formatCommitDate, layoutCommits, shouldAutoLoadHistory, type GraphRow } from './commit-graph.ts'
+import { formatCommitChatRef, sendReferenceToChat } from './composer-insert.ts'
+import { emitToast } from './toast-bus.ts'
 import css from './CommitGraph.module.css'
 
 type T = PropsLocale<'git-worktree'>['t']
 const colors = ['#5c91cc', '#ac88d1', '#56a895', '#cf9b61', '#ce7d91', '#7c9daa']
 const x = (lane: number): number => 12 + lane * 12
 const color = (lane: number): string => colors[lane % colors.length] ?? colors[0] ?? '#5c91cc'
+const SEARCH_DEBOUNCE_MS = 260
+const CTX_MARGIN = 12
+const CTX_MEASURE: CSSProperties = { left: '-9999px', top: '0px', visibility: 'hidden' }
 
 function GraphNode({ row, width, filtered }: { row: GraphRow; width: number; filtered: boolean }) {
   return <svg className={css.graph} width={width} height={36} aria-hidden="true">
@@ -37,8 +52,38 @@ function Detail({ detail, t }: { detail: CommitDetail; t: T }) {
     observer.observe(el)
     return () => observer.disconnect()
   }, [detail.body, expanded])
+  const copyText = (text: string): void => {
+    void writeClipboard(text).then(ok => {
+      if (ok) emitToast(t('hover.copied'), 'success')
+    })
+  }
+  const fullMessage = detail.body ? `${detail.subject}\n\n${detail.body}` : detail.subject
   return <section className={`${css.detail} ${expanded ? css.expanded : ''}`} aria-label={t('graphDetail')}>
-    <div className={css.detailTitle} title={detail.subject}>{detail.subject}</div>
+    <div className={css.detailHead}>
+      <div className={css.detailTitle} title={detail.subject}>{detail.subject}</div>
+      <div className={css.detailActions}>
+        <button
+          type="button"
+          className={css.detailActionButton}
+          title={t('graphCopySha')}
+          aria-label={t('graphCopySha')}
+          onClick={() => copyText(detail.oid)}
+        >
+          <IconCopyOutlineRegular size={12} />
+          <span>{detail.oid.slice(0, 7)}</span>
+        </button>
+        <button
+          type="button"
+          className={css.detailActionButton}
+          title={t('graphCopyMessage')}
+          aria-label={t('graphCopyMessage')}
+          onClick={() => copyText(fullMessage)}
+        >
+          <IconCopyOutlineRegular size={12} />
+          <span>{t('graphCopyMessage')}</span>
+        </button>
+      </div>
+    </div>
     <div className={css.meta}>
       <span>{detail.author}</span><time dateTime={detail.date}>{new Date(detail.date).toLocaleString()}</time>
       <code title={detail.oid}>{detail.oid.slice(0, 8)}</code>
@@ -57,9 +102,27 @@ function Detail({ detail, t }: { detail: CommitDetail; t: T }) {
   </section>
 }
 
-/** One branch browser. The owner keys by repository + ref: old async responses
- * can never replace a different branch's history or selected commit. */
-export function CommitGraph({ repoPath, branchRef, branch, branchEpoch = 0, branchesHidden = false, onToggleBranches, onClose, escapeRef, t }: {
+interface CommitContextMenuState {
+  readonly commit: HistoryCommit
+  readonly x: number
+  readonly y: number
+}
+
+/** One branch commit graph panel. Resets its query, selection, and history internally
+ * whenever `repoPath` or `branchRef` changes so switching branches keeps the panel mounted. */
+export function CommitGraph({
+  repoPath,
+  branchRef,
+  branch,
+  branchEpoch = 0,
+  branchesHidden = false,
+  onToggleBranches,
+  onCreateBranchFromCommit,
+  onCreateWorktreeFromCommit,
+  onClose,
+  escapeRef,
+  t,
+}: {
   repoPath: string
   branchRef: string
   branch: string
@@ -69,87 +132,139 @@ export function CommitGraph({ repoPath, branchRef, branch, branchEpoch = 0, bran
   branchesHidden?: boolean
   /** Toggle visibility of the left branch tree column (useful on narrow viewports). */
   onToggleBranches?: () => void
+  /** Open the branch creation flyout starting from a commit OID. */
+  onCreateBranchFromCommit?: (oid: string, point?: { x: number; y: number }) => void
+  /** Stage creating a new worktree cut out from a commit OID. */
+  onCreateWorktreeFromCommit?: (oid: string, point?: { x: number; y: number }) => void
   onClose: () => void
   escapeRef: RefObject<(() => boolean) | null>
   t: T
 }) {
+  const scopeKey = `${repoPath}\0${branchRef}`
+  const [prevScope, setPrevScope] = useState(scopeKey)
   const [history, setHistory] = useState<CommitHistory | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [revision, setRevision] = useState(0)
   const [selected, setSelected] = useState<string | null>(null)
   const [query, setQuery] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
   const [author, setAuthor] = useState('')
   const [detail, setDetail] = useState<CommitDetail | null>(null)
   const [detailError, setDetailError] = useState('')
   const [detailRevision, setDetailRevision] = useState(0)
   const [allAuthors, setAllAuthors] = useState<readonly string[] | null>(null)
+  const [authorsError, setAuthorsError] = useState('')
+  const [authorsRevision, setAuthorsRevision] = useState(0)
+  const [commitCtx, setCommitCtx] = useState<CommitContextMenuState | null>(null)
+  const [ctxPos, setCtxPos] = useState<{ left: number; top: number } | null>(null)
   const moreRequest = useRef<AbortController | null>(null)
   const freshAuthors = useRef(false)
   const seenEpoch = useRef(branchEpoch)
   const historyGen = useRef(0)
   const historyApplied = useRef(0)
-  if (seenEpoch.current !== branchEpoch) {
-    seenEpoch.current = branchEpoch
-    freshAuthors.current = true
-    forgetAuthors(repoPath)
-  }
   const pagingOffset = useRef<number | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const detailHost = useRef<HTMLDivElement>(null)
+  const ctxCardRef = useRef<HTMLDivElement>(null)
+
+  if (scopeKey !== prevScope) {
+    setPrevScope(scopeKey)
+    setQuery('')
+    setDebouncedQuery('')
+    setAuthor('')
+    setCommitCtx(null)
+  }
+
+  useEffect(() => {
+    const trimmed = query.trim()
+    if (trimmed === debouncedQuery) return
+    if (trimmed === '') {
+      setDebouncedQuery('')
+      return
+    }
+    const timer = setTimeout(() => { setDebouncedQuery(trimmed) }, SEARCH_DEBOUNCE_MS)
+    return () => { clearTimeout(timer) }
+  }, [query, debouncedQuery])
 
   const commits = history?.commits ?? []
   const graph = useMemo(() => layoutCommits(commits), [commits])
-  const { visible, selected: selectedOid } = useMemo(() => filterCommits(commits, query, author, selected), [commits, query, author, selected])
+  const serverSynced = query.trim() === debouncedQuery
+  const { visible, selected: selectedOid } = useMemo(() => {
+    if (serverSynced) {
+      const rows = commits.map((item, index) => ({ item, index }))
+      const keep = selected !== null && commits.some(item => item.oid === selected)
+      return { visible: rows, selected: keep ? selected : (commits[0]?.oid ?? null) }
+    }
+    return filterCommits(commits, query, author, selected)
+  }, [commits, query, author, selected, serverSynced])
   const authors = useMemo(() => {
     const names = new Set<string>(allAuthors ?? [])
     if (!allAuthors) for (const item of commits) if (item.author) names.add(item.author)
     return [...names].sort((a, b) => a.localeCompare(b))
   }, [allAuthors, commits])
-  const filtered = !!query.trim() || !!author
+  const filtered = !!query.trim() || !!debouncedQuery || !!author
   const graphWidth = filtered ? 30 : Math.max(42, graph.lanes * 12 + 14)
 
   useEffect(() => {
     const controller = new AbortController()
     const gen = ++historyGen.current
+    if (seenEpoch.current !== branchEpoch) {
+      seenEpoch.current = branchEpoch
+      freshAuthors.current = true
+      forgetAuthors(repoPath)
+    }
     const reloadAuthors = freshAuthors.current
-    freshAuthors.current = false
     moreRequest.current?.abort()
     pagingOffset.current = null
-    setHistory(null); setError(''); setLoading(true); setSelected(null); setDetail(null)
-    void fetchHistory({ repoPath, ref: branchRef, ...(reloadAuthors ? { freshAuthors: true } : {}) }, controller.signal).then(result => {
+    setHistory(null); setError(''); setLoading(true); setSelected(null); setDetail(null); setAuthorsError('')
+    void fetchHistory({
+      repoPath,
+      ref: branchRef,
+      ...(reloadAuthors ? { freshAuthors: true } : {}),
+      ...(debouncedQuery ? { query: debouncedQuery } : {}),
+      ...(author ? { author } : {}),
+    }, controller.signal).then(result => {
       if (controller.signal.aborted || historyGen.current !== gen) return
+      freshAuthors.current = false
       historyApplied.current = gen
       setLoading(false)
       if (result.ok) { setHistory(result); setSelected(result.commits[0]?.oid ?? null) }
       else setError(result.error)
     })
     return () => { controller.abort(); moreRequest.current?.abort() }
-  }, [repoPath, branchRef, revision, branchEpoch])
+  }, [repoPath, branchRef, revision, branchEpoch, debouncedQuery, author])
 
   useEffect(() => {
     // Wait until the history reload that drops the author cache has landed.
     // Reading the cache in the same turn would store the pre-update list again.
     if (historyApplied.current !== historyGen.current) {
-      if (!history?.tip) setAllAuthors(null)
+      if (!history?.tip) { setAllAuthors(null); setAuthorsError('') }
       return
     }
     const tip = history?.tip
-    if (!tip) { setAllAuthors(null); return }
+    if (!tip) { setAllAuthors(null); setAuthorsError(''); return }
     const hit = cachedAuthors(repoPath, tip)
-    if (hit) { setAllAuthors(hit); return }
+    if (hit) { setAllAuthors(hit); setAuthorsError(''); return }
     setAllAuthors(null)
+    setAuthorsError('')
     const epoch = authorEpoch(repoPath)
     const gen = historyGen.current
     const controller = new AbortController()
     void fetchAuthors({ repoPath, ref: branchRef, tip }, controller.signal).then(result => {
-      if (controller.signal.aborted || !result.ok || result.tip !== tip) return
+      if (controller.signal.aborted) return
       if (authorEpoch(repoPath) !== epoch || historyGen.current !== gen) return
+      if (!result.ok) {
+        setAuthorsError(result.error)
+        return
+      }
+      if (result.tip !== tip) return
       rememberAuthors(repoPath, tip, result.authors, epoch)
       setAllAuthors(result.authors)
+      setAuthorsError('')
     })
     return () => controller.abort()
-  }, [repoPath, branchRef, history])
+  }, [repoPath, branchRef, history, authorsRevision])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -162,9 +277,38 @@ export function CommitGraph({ repoPath, branchRef, branch, branchEpoch = 0, bran
     return () => controller.abort()
   }, [repoPath, selectedOid, detailRevision])
 
+  useLayoutEffect(() => {
+    if (commitCtx === null) {
+      setCtxPos(null)
+      return
+    }
+    const el = ctxCardRef.current
+    if (el === null) return
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    setCtxPos({
+      left: Math.min(Math.max(commitCtx.x, CTX_MARGIN), Math.max(CTX_MARGIN, vw - CTX_MARGIN - el.offsetWidth)),
+      top: Math.min(Math.max(commitCtx.y, CTX_MARGIN), Math.max(CTX_MARGIN, vh - CTX_MARGIN - el.offsetHeight)),
+    })
+    const dismiss = (): void => { setCommitCtx(null) }
+    const onPointerDown = (event: PointerEvent): void => {
+      if (ctxCardRef.current?.contains(event.target as Node) === true) return
+      setCommitCtx(null)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('resize', dismiss)
+    window.addEventListener('scroll', dismiss, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('resize', dismiss)
+      window.removeEventListener('scroll', dismiss, true)
+    }
+  }, [commitCtx])
+
   useEffect(() => {
     const handler = (): boolean => {
-      if (query) { setQuery(''); return true }
+      if (commitCtx !== null) { setCommitCtx(null); return true }
+      if (query) { setQuery(''); setDebouncedQuery(''); return true }
       if (author) { setAuthor(''); return true }
       const button = detailHost.current?.querySelector<HTMLButtonElement>('button[aria-expanded="true"]')
       if (button) { button.click(); return true }
@@ -172,7 +316,7 @@ export function CommitGraph({ repoPath, branchRef, branch, branchEpoch = 0, bran
     }
     escapeRef.current = handler
     return () => { if (escapeRef.current === handler) escapeRef.current = null }
-  }, [escapeRef, query, author])
+  }, [escapeRef, commitCtx, query, author])
 
   const loadMore = async (): Promise<void> => {
     if (loading || history?.next == null || !history.tip) return
@@ -185,7 +329,14 @@ export function CommitGraph({ repoPath, branchRef, branch, branchEpoch = 0, bran
     const controller = new AbortController()
     moreRequest.current = controller
     setLoading(true); setError('')
-    const result = await fetchHistory({ repoPath, ref: branchRef, tip: history.tip, offset: String(offset) }, controller.signal)
+    const result = await fetchHistory({
+      repoPath,
+      ref: branchRef,
+      tip: history.tip,
+      offset: String(offset),
+      ...(debouncedQuery ? { query: debouncedQuery } : {}),
+      ...(author ? { author } : {}),
+    }, controller.signal)
     if (controller.signal.aborted) return
     setLoading(false)
     if (result.ok) setHistory({ ...result, commits: [...history.commits, ...result.commits] })
@@ -206,6 +357,23 @@ export function CommitGraph({ repoPath, branchRef, branch, branchEpoch = 0, bran
     else reloadHistory()
   }
 
+  const copyFromMenu = (text: string): void => {
+    setCommitCtx(null)
+    void writeClipboard(text).then(ok => {
+      if (ok) emitToast(t('hover.copied'), 'success')
+    })
+  }
+
+  const sendCommitToChat = (item: HistoryCommit): void => {
+    setCommitCtx(null)
+    void sendReferenceToChat(formatCommitChatRef(item.oid, item.subject)).then(outcome => {
+      if (outcome === 'inserted') emitToast(t('sentToChat'), 'success')
+      else if (outcome === 'copied') emitToast(t('copiedRefForChat'), 'success')
+    })
+  }
+
+  const hasFilter = debouncedQuery !== '' || author !== ''
+
   return <div className={css.panel} data-commit-history="" role="region" aria-label={t('graphTitle')}>
     <div className={css.heading}>
       {onToggleBranches !== undefined && (
@@ -225,6 +393,14 @@ export function CommitGraph({ repoPath, branchRef, branch, branchEpoch = 0, bran
         <option value="">{t('graphAllAuthors')}</option>
         {authors.map(name => <option key={name} value={name}>{name}</option>)}
       </select>
+      {authorsError && (
+        <span className={css.authorError} role="alert" title={authorsError}>
+          <span>{t('graphAuthorsFailed')}</span>
+          <button type="button" className={css.textButton} onClick={() => setAuthorsRevision(value => value + 1)}>
+            {t('graphRetry')}
+          </button>
+        </span>
+      )}
       <input className={css.search} value={query} onChange={event => setQuery(event.target.value)}
         placeholder={t('graphSearchPlaceholder')} aria-label={t('graphSearch')} spellCheck={false} />
       {history && <span className={css.loaded} title={t('graphLoaded', { count: commits.length })}>{t('graphLoaded', { count: commits.length })}</span>}
@@ -256,14 +432,21 @@ export function CommitGraph({ repoPath, branchRef, branch, branchEpoch = 0, bran
       }}>
       {visible.map(({ item, index }) => <button key={item.oid} type="button" role="option" aria-selected={item.oid === selectedOid}
         data-oid={item.oid} tabIndex={item.oid === selectedOid ? 0 : -1}
-        className={`${css.row} ${item.oid === selectedOid ? css.selected : ''}`} onClick={() => setSelected(item.oid)}>
+        className={`${css.row} ${item.oid === selectedOid ? css.selected : ''}`}
+        onClick={() => setSelected(item.oid)}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          setSelected(item.oid)
+          setCommitCtx({ commit: item, x: event.clientX, y: event.clientY })
+        }}>
         <GraphNode row={graph.rows[index] ?? { lane: 0, incoming: false, edges: [] }} width={graphWidth} filtered={filtered} />
         <span className={css.subject} title={item.subject}>{item.subject}</span>
         <span className={css.author} title={item.author}>{item.author}</span>
-        <time className={css.date} title={item.date} dateTime={item.date}>{new Date(item.date).toLocaleDateString(undefined, { month: '2-digit', day: '2-digit' })}</time>
+        <time className={css.date} title={new Date(item.date).toLocaleString()} dateTime={item.date}>{formatCommitDate(item.date)}</time>
         <code className={css.hash}>{item.oid.slice(0, 7)}</code>
       </button>)}
-      {!loading && !visible.length && !error && <div className={css.state}>{t(commits.length ? 'graphNoMatches' : 'graphEmpty')}</div>}
+      {!loading && !visible.length && !error && <div className={css.state}>{t(commits.length || hasFilter ? 'graphNoMatches' : 'graphEmpty')}</div>}
       {loading && <div className={css.state} role="status">{t('graphLoading')}</div>}
     </div>
     {(error || history?.next != null) && <div className={css.footer}>
@@ -273,9 +456,78 @@ export function CommitGraph({ repoPath, branchRef, branch, branchEpoch = 0, bran
     </div>}
     <div ref={detailHost} className={css.detailHost}>
       {detail && detail.oid === selectedOid && <Detail key={detail.oid} detail={detail} t={t} />}
-      {selectedOid && detail?.oid !== selectedOid && <div className={css.state} role={detailError ? 'alert' : 'status'}>
-        {detailError || t('graphLoading')}{detailError && <button type="button" className={css.textButton} onClick={() => setDetailRevision(value => value + 1)}>{t('graphRetry')}</button>}
+      {selectedOid && detail?.oid !== selectedOid && <div className={`${css.state} ${css.detailState}`} role={detailError ? 'alert' : 'status'}>
+        <span className={detailError ? css.error : undefined}>{detailError || t('graphLoading')}</span>
+        {detailError && <button type="button" className={css.textButton} onClick={() => setDetailRevision(value => value + 1)}>{t('graphRetry')}</button>}
       </div>}
     </div>
+    {commitCtx !== null && typeof document !== 'undefined' && document.body !== null && createPortal(
+      <div
+        ref={ctxCardRef}
+        className={css.ctxCard}
+        style={ctxPos ?? CTX_MEASURE}
+        role="menu"
+        data-commit-ctx=""
+        aria-label={commitCtx.commit.oid.slice(0, 7)}
+      >
+        <div className={css.ctxHeader} title={`${commitCtx.commit.oid} — ${commitCtx.commit.subject}`}>
+          <code>{commitCtx.commit.oid.slice(0, 7)}</code>
+          <span>{commitCtx.commit.subject}</span>
+        </div>
+        <button type="button" role="menuitem" className={css.ctxItem} onClick={() => copyFromMenu(commitCtx.commit.oid)}>
+          <IconCopyOutlineRegular size={14} />
+          <span>{t('graphCopySha')}</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          className={css.ctxItem}
+          onClick={() => {
+            const msg = detail && detail.oid === commitCtx.commit.oid && detail.body
+              ? `${detail.subject}\n\n${detail.body}`
+              : commitCtx.commit.subject
+            copyFromMenu(msg)
+          }}
+        >
+          <IconCopyOutlineRegular size={14} />
+          <span>{t('graphCopyMessage')}</span>
+        </button>
+        {onCreateBranchFromCommit !== undefined && (
+          <button
+            type="button"
+            role="menuitem"
+            className={css.ctxItem}
+            onClick={() => {
+              const { commit, x: cx, y: cy } = commitCtx
+              setCommitCtx(null)
+              onCreateBranchFromCommit(commit.oid, { x: cx, y: cy })
+            }}
+          >
+            <IconBranchOutlineRegular size={14} />
+            <span>{t('graphCreateBranchFromCommit')}</span>
+          </button>
+        )}
+        {onCreateWorktreeFromCommit !== undefined && (
+          <button
+            type="button"
+            role="menuitem"
+            className={css.ctxItem}
+            onClick={() => {
+              const { commit, x: cx, y: cy } = commitCtx
+              setCommitCtx(null)
+              onCreateWorktreeFromCommit(commit.oid, { x: cx, y: cy })
+            }}
+          >
+            <IconProjectAddOutlineRegular size={14} />
+            <span>{t('graphCreateWorktreeFromCommit')}</span>
+          </button>
+        )}
+        <button type="button" role="menuitem" className={css.ctxItem} onClick={() => sendCommitToChat(commitCtx.commit)}>
+          <IconRightUpOutlineRegular size={14} />
+          <span>{t('graphSendToChat')}</span>
+        </button>
+      </div>,
+      document.body,
+    )}
   </div>
 }

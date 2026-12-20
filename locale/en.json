@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Git worktree",
-    "description": "A branch menu in the composer tool row: inspect and switch branches in place, right-click to create, rename, delete, or push, and browse history in the commit graph; tick Worktree on a blank session to start it inside its own Git worktree in the repository.",
+    "description": "IDEA-style branch picker, full-history searchable commit graph, safe push review, one-click GitHub/GitLab/Gitea/Gitee PR/MR checkout, and full Git worktree lifecycle management with carry-changes, merge-and-cleanup, and batch pruning.",
     "detail": "docs/DETAIL.md"
   }
 }

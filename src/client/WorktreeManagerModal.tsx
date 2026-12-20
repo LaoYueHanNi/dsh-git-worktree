@@ -20,12 +20,13 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { WorktreeScanEntry } from '../wire.ts'
+import { requestDeleteBranch, requestRestoreBranch } from './api.ts'
 import { timeLabel } from './relative-time.ts'
 import { mapLimit } from './concurrency.ts'
 import { filterScanEntriesByRepo, groupScanEntries, type RepoScopeFilter } from './scan-groups.ts'
 import { RemoveConfirmModal } from './RemoveConfirmModal.tsx'
 import { emitToast } from './toast-bus.ts'
-import { removeWorktreeFully } from './worktree-remove-flow.ts'
+import { deleteBranchAfterRemoval, removeWorktreeFully } from './worktree-remove-flow.ts'
 import { freshestUpdatedAt, pathKey } from './worktree-prune.ts'
 import css from './WorktreeManagerModal.module.css'
 
@@ -39,11 +40,15 @@ export interface WorktreeManagerFace {
     truncated?: boolean
   }>
   readonly describeStorage: () => Promise<{ legacyRoot: string; legacyRootExists: boolean }>
-  readonly inspectWorktree: (path: string) => Promise<{ dirty: number; ahead: number | undefined }>
+  readonly inspectWorktree: (
+    path: string,
+    options?: { readonly includeMerged?: boolean },
+  ) => Promise<{ dirty: number; ahead: number | undefined; merged?: boolean }>
   readonly workspaces: () => ReadonlyArray<{ workspaceId: string; path: string; sessionIds: readonly string[] }>
   readonly sessionById: (sessionId: string) => { running: boolean; blank: boolean; origin?: 'subagent'; updatedAt: number } | undefined
   readonly archivedSessionIds: () => readonly string[]
   readonly removeWorktree: (path: string, force: boolean) => Promise<void>
+  readonly deleteBranch?: (repoPath: string, name: string, force?: boolean) => Promise<void>
   readonly probeDirectories: (paths: readonly string[]) =>
     Promise<{ exists: Readonly<Record<string, boolean>> } | undefined>
   readonly purgeDirectory: (path: string) => Promise<void>
@@ -63,6 +68,8 @@ export interface WorktreeManagerFace {
   }
   /** Register the directory as a workspace (or switch session cwd in shared mode) and open a session in it. */
   readonly openWorktree?: (path: string, repoRoot?: string) => Promise<void>
+  /** Optional live subscription for workspace/session running-state updates. */
+  readonly subscribe?: (listener: () => void) => () => void
   /** Optional notification after a worktree or orphan folder is removed. */
   readonly onWorktreeRemoved?: (path: string) => void
 }
@@ -82,15 +89,76 @@ type ScanState =
   | { status: 'error'; error: string }
 
 /** Per-directory pre-delete facts, probed for every valid row up front. */
-type InspectMap = Readonly<Record<string, { dirty: number; ahead: number | undefined }>>
+type InspectFact = { dirty: number; ahead: number | undefined; merged?: boolean }
+type InspectMap = Readonly<Record<string, InspectFact>>
+type InspectErrorMap = Readonly<Record<string, string>>
+
+/** Filter worktrees that are safe to batch-clean: plugin-managed, clean, idle, and merged into main HEAD. */
+export function collectMergedCleanupCandidates(
+  entries: readonly WorktreeScanEntry[],
+  inspects: InspectMap,
+  isRunning: (path: string) => boolean,
+): WorktreeScanEntry[] {
+  return entries.filter((entry) => {
+    if (entry.source === 'official') return false
+    if (entry.repoName === null || entry.branch === null) return false
+    if (isRunning(entry.path)) return false
+    const fact = inspects[entry.path]
+    return fact !== undefined && fact.dirty === 0 && fact.merged === true
+  })
+}
 
 /** Concurrent inspects while the dialog loads. */
 const INSPECT_CONCURRENCY = 8
+/** Fallback poll interval (ms) for live session running state when no subscribe hook is injected. */
+const RUNNING_POLL_MS = 1000
+
+/** Read the current set of normalized paths that hold a running session. */
+function collectRunningPaths(face: WorktreeManagerFace, entries: readonly WorktreeScanEntry[]): ReadonlySet<string> {
+  const running = new Set<string>()
+  if (face.describeWorktreeOwnership !== undefined) {
+    for (const entry of entries) {
+      if (face.describeWorktreeOwnership(entry.path).running) running.add(pathKey(entry.path))
+    }
+    return running
+  }
+  for (const workspace of face.workspaces()) {
+    for (const sessionId of workspace.sessionIds) {
+      if (face.sessionById(sessionId)?.running === true) {
+        running.add(pathKey(workspace.path))
+        break
+      }
+    }
+  }
+  return running
+}
+
+/** Check whether a single directory currently holds a running session. */
+function isPathRunning(face: WorktreeManagerFace, targetPath: string): boolean {
+  if (face.describeWorktreeOwnership !== undefined) {
+    return face.describeWorktreeOwnership(targetPath).running
+  }
+  const key = pathKey(targetPath)
+  for (const workspace of face.workspaces()) {
+    if (pathKey(workspace.path) !== key) continue
+    for (const sessionId of workspace.sessionIds) {
+      if (face.sessionById(sessionId)?.running === true) return true
+    }
+  }
+  return false
+}
 
 interface RemoveTarget {
   readonly path: string
   readonly branch: string | null
+  readonly repoRoot?: string | undefined
   readonly kind: 'git' | 'orphan'
+}
+
+interface ForceDeleteBranchPrompt {
+  readonly repoRoot: string
+  readonly branch: string
+  readonly ahead?: number
 }
 
 /** The sessions of `workspace.sessionIds` the removal flow will archive. */
@@ -120,10 +188,16 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
   const [refreshing, setRefreshing] = useState(false)
   const [openingPath, setOpeningPath] = useState<string | null>(null)
   const [inspects, setInspects] = useState<InspectMap>({})
-  const [runningPaths, setRunningPaths] = useState<ReadonlySet<string>>(new Set())
+  const [inspectErrors, setInspectErrors] = useState<InspectErrorMap>({})
+  const [, setLiveTick] = useState(0)
   const [removeTarget, setRemoveTarget] = useState<RemoveTarget | null>(null)
+  const [removeDeleteBranch, setRemoveDeleteBranch] = useState(false)
+  const [forceBranchPrompt, setForceBranchPrompt] = useState<ForceDeleteBranchPrompt | null>(null)
+  const [forcingBranch, setForcingBranch] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [removeError, setRemoveError] = useState<string | null>(null)
+  const [cleanModalOpen, setCleanModalOpen] = useState(false)
+  const [cleaningMerged, setCleaningMerged] = useState(false)
   const [scopedToRepo, setScopedToRepo] = useState<boolean>(initialRepoFilter !== undefined)
   const [now, setNow] = useState(() => Date.now())
   const scanGenRef = useRef(0)
@@ -139,6 +213,7 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
     if (showLoadingState) {
       setScan({ status: 'loading' })
       setInspects({})
+      setInspectErrors({})
     }
     setRefreshing(true)
     void face.listWorktrees().then(
@@ -146,29 +221,22 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
         if (scanGenRef.current !== gen) return
         setScan({ status: 'ready', entries, truncated: truncated === true })
         const valid = entries.filter(entry => entry.repoName !== null)
-        const running = new Set<string>()
-        if (face.describeWorktreeOwnership !== undefined) {
-          for (const entry of entries) {
-            if (face.describeWorktreeOwnership(entry.path).running) running.add(pathKey(entry.path))
-          }
-        } else {
-          const workspaces = face.workspaces()
-          for (const workspace of workspaces) {
-            for (const sessionId of workspace.sessionIds) {
-              if (face.sessionById(sessionId)?.running === true) running.add(pathKey(workspace.path))
-            }
-          }
-        }
-        setRunningPaths(running)
         const facts = await mapLimit(valid, INSPECT_CONCURRENCY, async (entry) => {
           try {
-            return [entry.path, await face.inspectWorktree(entry.path)] as const
-          } catch {
-            return [entry.path, undefined] as const
+            return { path: entry.path, fact: await face.inspectWorktree(entry.path, { includeMerged: true }) }
+          } catch (reason: unknown) {
+            return { path: entry.path, error: reason instanceof Error ? reason.message : String(reason) }
           }
         })
         if (scanGenRef.current !== gen) return
-        setInspects(Object.fromEntries(facts.filter(([, value]) => value !== undefined)) as InspectMap)
+        const nextInspects: Record<string, InspectFact> = {}
+        const nextErrors: Record<string, string> = {}
+        for (const item of facts) {
+          if ('fact' in item) nextInspects[item.path] = item.fact
+          else nextErrors[item.path] = item.error
+        }
+        setInspects(nextInspects)
+        setInspectErrors(nextErrors)
         setRefreshing(false)
       },
       (reason: unknown) => {
@@ -185,17 +253,59 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
       return
     }
     setRemoveTarget(null)
+    setRemoveDeleteBranch(false)
+    setForceBranchPrompt(null)
+    setForcingBranch(false)
     setRemoveError(null)
+    setCleanModalOpen(false)
+    setCleaningMerged(false)
     setOpeningPath(null)
     setScopedToRepo(initialRepoFilter !== undefined)
     loadWorktrees(true)
     return () => { scanGenRef.current += 1 }
   }, [open, loadWorktrees, initialRepoFilter?.repoRoot])
 
+  useEffect(() => {
+    if (!open || scan.status !== 'ready') return
+    if (face.subscribe !== undefined) {
+      return face.subscribe(() => { setLiveTick(value => value + 1) })
+    }
+    const timer = setInterval(() => { setLiveTick(value => value + 1) }, RUNNING_POLL_MS)
+    return () => { clearInterval(timer) }
+  }, [open, scan.status, face])
+
+  const runningPaths = scan.status === 'ready'
+    ? collectRunningPaths(face, scan.entries)
+    : new Set<string>()
+  const removeTargetRunning = removeTarget !== null && removeTarget.kind === 'git'
+    ? isPathRunning(face, removeTarget.path)
+    : false
+
   const closeRemove = (): void => {
     if (removing) return
     setRemoveTarget(null)
+    setRemoveDeleteBranch(false)
     setRemoveError(null)
+  }
+
+  const emitDeletedBranchUndoToast = (text: string, repoRoot: string, branch: string, oid?: string): void => {
+    emitToast(
+      text,
+      'success',
+      oid === undefined
+        ? undefined
+        : {
+            label: t('undoAction'),
+            onClick: async () => {
+              const restored = await requestRestoreBranch(repoRoot, branch, oid)
+              if (restored.ok) {
+                emitToast(t('restoreBranchDone', { branch }), 'success')
+              } else {
+                emitToast(t('restoreBranchFailed', { branch, message: restored.error }))
+              }
+            },
+          },
+    )
   }
 
   const handleOpenWorktree = (path: string, repoRoot?: string): void => {
@@ -223,6 +333,10 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
   const confirmRemove = (): void => {
     if (removing || removeTarget === null) return
     const target = removeTarget
+    if (target.kind === 'git' && isPathRunning(face, target.path)) {
+      setRemoveError(t('manager.running'))
+      return
+    }
     setRemoving(true)
     setRemoveError(null)
     const ownership = face.describeWorktreeOwnership?.(target.path)
@@ -257,11 +371,32 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
             archiveSessionIds: targetArchiveIds,
           },
         )
+    const shouldDeleteBranch = target.kind === 'git' && removeDeleteBranch && target.branch !== null && target.repoRoot !== undefined
     void work.then(
-      () => {
+      async () => {
         setRemoving(false)
         setRemoveTarget(null)
+        setRemoveDeleteBranch(false)
         face.onWorktreeRemoved?.(target.path)
+        if (shouldDeleteBranch && target.branch !== null && target.repoRoot !== undefined) {
+          const outcome = await deleteBranchAfterRemoval(target.repoRoot, target.branch, false)
+          if (outcome.kind === 'deleted') {
+            emitDeletedBranchUndoToast(
+              t('worktreeRemove.removedWithBranch', { branch: target.branch }),
+              target.repoRoot,
+              target.branch,
+              outcome.oid,
+            )
+          } else if (outcome.kind === 'unmerged') {
+            setForceBranchPrompt({
+              repoRoot: target.repoRoot,
+              branch: target.branch,
+              ...(outcome.ahead === undefined ? {} : { ahead: outcome.ahead }),
+            })
+          } else {
+            emitToast(t('errorGeneric', { message: outcome.error }))
+          }
+        }
         // Re-scan entries, inspect facts, and running paths together so no stale state lingers.
         loadWorktrees(false)
       },
@@ -288,6 +423,70 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
   const validCount = visibleEntries.filter(entry => entry.repoName !== null).length
   const orphanCount = visibleEntries.length - validCount
   const totalCount = scan.status === 'ready' ? scan.entries.length : 0
+  const mergedCandidates = collectMergedCleanupCandidates(
+    visibleEntries,
+    inspects,
+    path => isPathRunning(face, path),
+  )
+
+  const closeCleanModal = (): void => {
+    if (cleaningMerged) return
+    setCleanModalOpen(false)
+  }
+
+  const confirmCleanMerged = (): void => {
+    if (cleaningMerged || mergedCandidates.length === 0) return
+    const targets = [...mergedCandidates]
+    setCleaningMerged(true)
+    void (async () => {
+      let removed = 0
+      let failed = 0
+      for (const entry of targets) {
+        if (entry.branch === null || isPathRunning(face, entry.path)) {
+          failed += 1
+          continue
+        }
+        const ownership = face.describeWorktreeOwnership?.(entry.path)
+        const workspace = workspaceAt(entry.path)
+        const targetWorkspaceId = ownership !== undefined ? ownership.workspaceId : workspace?.workspaceId
+        const targetArchiveIds = ownership !== undefined
+          ? [...ownership.archiveIds]
+          : (workspace === undefined ? [] : archiveIdsFor(face, workspace.sessionIds))
+        try {
+          await removeWorktreeFully(
+            {
+              removeWorktree: (targetPath) => face.removeWorktree(targetPath, false),
+              probeDirectories: face.probeDirectories,
+              archiveSession: face.archiveSession,
+              deleteWorkspace: face.deleteWorkspace,
+            },
+            {
+              path: entry.path,
+              force: false,
+              ...(targetWorkspaceId === undefined ? {} : { workspaceId: targetWorkspaceId }),
+              archiveSessionIds: targetArchiveIds,
+            },
+          )
+          face.onWorktreeRemoved?.(entry.path)
+          const branchRepo = entry.repoRoot ?? entry.path
+          if (face.deleteBranch !== undefined) {
+            await face.deleteBranch(branchRepo, entry.branch, false)
+          } else {
+            const deleted = await requestDeleteBranch(branchRepo, entry.branch, false)
+            if (!deleted.ok) throw new Error(deleted.error)
+          }
+          removed += 1
+        } catch {
+          failed += 1
+        }
+      }
+      setCleaningMerged(false)
+      setCleanModalOpen(false)
+      loadWorktrees(false)
+      if (failed > 0) emitToast(t('manager.cleanMergedPartial', { removed, failed }))
+      else emitToast(t('manager.cleanMergedDone', { removed }), 'success')
+    })()
+  }
 
   return (
     <>
@@ -339,17 +538,27 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
                 {t('manager.count', { n: validCount })}
                 {orphanCount > 0 && t('manager.countOrphans', { n: orphanCount })}
               </div>
-              <button
-                type="button"
-                className={css.refresh}
-                disabled={refreshing}
-                title={t('manager.refresh')}
-                aria-label={t('manager.refresh')}
-                onClick={() => { loadWorktrees(false) }}
-              >
-                <IconRefreshOutlineRegular size={13} />
-                <span>{t('manager.refresh')}</span>
-              </button>
+              <div className={css.toolbarActions}>
+                <button
+                  type="button"
+                  className={css.refresh}
+                  disabled={refreshing || cleaningMerged}
+                  onClick={() => { setCleanModalOpen(true) }}
+                >
+                  <span>{t('manager.cleanMerged')}</span>
+                </button>
+                <button
+                  type="button"
+                  className={css.refresh}
+                  disabled={refreshing || cleaningMerged}
+                  title={t('manager.refresh')}
+                  aria-label={t('manager.refresh')}
+                  onClick={() => { loadWorktrees(false) }}
+                >
+                  <IconRefreshOutlineRegular size={13} />
+                  <span>{t('manager.refresh')}</span>
+                </button>
+              </div>
             </div>
             {scan.truncated && <div className={css.warn} role="status">{t('manager.truncated')}</div>}
             {visibleEntries.length === 0 && (
@@ -372,10 +581,10 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
             )}
             <div className={css.list}>
               {groupScanEntries(visibleEntries).map(group => (
-                <div key={`${group.source}:${group.repoName ?? '<orphans>'}`} className={css.group}>
+                <div key={`${group.source}:${group.repoRoot ?? group.repoName ?? '<orphans>'}`} className={css.group}>
                   <div className={css.groupHead} role="presentation">
                     <span className={css.groupIcon} aria-hidden="true"><IconFolderCloseRegular size={13} /></span>
-                    <span className={css.groupName}>{group.repoName ?? t('manager.orphans')}</span>
+                    <span className={css.groupName} title={group.repoRoot}>{group.displayName ?? group.repoName ?? t('manager.orphans')}</span>
                     {group.repoName !== null && (
                       <Tag tone="neutral">
                         {t(
@@ -399,7 +608,9 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
                       ? 'none'
                       : (ownership?.mode ?? (workspaceAt(entry.path) !== undefined ? 'standalone' : 'none'))
                     const running = !unknown && runningPaths.has(pathKey(entry.path))
-                    const dirty = inspects[entry.path]?.dirty ?? 0
+                    const inspect = inspects[entry.path]
+                    const dirty = inspect?.dirty ?? 0
+                    const merged = !unknown && inspect?.merged === true
                     return (
                       <div key={entry.path} className={css.row}>
                         <div className={css.rowMain}>
@@ -410,6 +621,9 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
                             )}
                             {bindingMode === 'session' && (
                               <Tag tone="neutral">{t('manager.modeSession')}</Tag>
+                            )}
+                            {merged && (
+                              <Tag tone="success">{t('manager.mergedBadge')}</Tag>
                             )}
                             {running && (
                               <Tag tone="info">{t('manager.runningBadge')}</Tag>
@@ -458,7 +672,8 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
                               title={running ? t('manager.running') : t('manager.removeAria', { path: entry.path })}
                               aria-label={t('manager.removeAria', { path: entry.path })}
                               onClick={() => {
-                                setRemoveTarget({ path: entry.path, branch: entry.branch, kind: 'git' })
+                                setRemoveTarget({ path: entry.path, branch: entry.branch, repoRoot: entry.repoRoot, kind: 'git' })
+                                setRemoveDeleteBranch(false)
                                 setRemoveError(null)
                               }}
                             >
@@ -494,7 +709,9 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
         kind={removeTarget?.kind === 'orphan' ? 'orphan' : 'git'}
         path={removeTarget?.path ?? ''}
         branch={removeTarget?.kind === 'git' ? removeTarget.branch : null}
+        running={removeTargetRunning}
         inspect={removeTarget?.kind === 'git' ? inspects[removeTarget.path] : undefined}
+        inspectError={removeTarget?.kind === 'git' ? (inspectErrors[removeTarget.path] ?? null) : null}
         archiveCount={removeTarget === null ? 0 : (
           face.describeWorktreeOwnership !== undefined
             ? face.describeWorktreeOwnership(removeTarget.path).archiveIds.length
@@ -505,10 +722,111 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
         )}
         removing={removing}
         removeError={removeError}
+        {...(removeTarget?.kind === 'git' && removeTarget.branch !== null && removeTarget.repoRoot !== undefined
+          ? { deleteBranch: removeDeleteBranch, onDeleteBranchChange: setRemoveDeleteBranch }
+          : {})}
         onConfirm={confirmRemove}
         onClose={closeRemove}
         t={t}
       />
+      {forceBranchPrompt !== null && (
+        <Modal
+          open
+          onClose={() => {
+            if (forcingBranch) return
+            emitToast(t('worktreeRemove.removedBranchKept', { branch: forceBranchPrompt.branch }))
+            setForceBranchPrompt(null)
+          }}
+          closeLabel={t('close')}
+          title={t('worktreeRemove.forceBranchTitle')}
+          description={forceBranchPrompt.ahead !== undefined
+            ? t('worktreeRemove.forceBranchAhead', { branch: forceBranchPrompt.branch, n: forceBranchPrompt.ahead })
+            : t('worktreeRemove.forceBranchDesc', { branch: forceBranchPrompt.branch })}
+          footer={(
+            <>
+              <Button
+                variant="outline"
+                disabled={forcingBranch}
+                onClick={() => {
+                  emitToast(t('worktreeRemove.removedBranchKept', { branch: forceBranchPrompt.branch }))
+                  setForceBranchPrompt(null)
+                }}
+              >
+                {t('worktreeRemove.keepBranchBtn')}
+              </Button>
+              <Button
+                variant="outline"
+                disabled={forcingBranch}
+                onClick={() => {
+                  setForcingBranch(true)
+                  const prompt = forceBranchPrompt
+                  void deleteBranchAfterRemoval(prompt.repoRoot, prompt.branch, true).then((outcome) => {
+                    setForcingBranch(false)
+                    setForceBranchPrompt(null)
+                    if (outcome.kind === 'deleted') {
+                      emitDeletedBranchUndoToast(
+                        t('worktreeRemove.removedWithBranch', { branch: prompt.branch }),
+                        prompt.repoRoot,
+                        prompt.branch,
+                        outcome.oid,
+                      )
+                    } else {
+                      emitToast(t('errorGeneric', { message: outcome.error }))
+                    }
+                  })
+                }}
+              >
+                {t('worktreeRemove.forceDeleteBtn')}
+              </Button>
+            </>
+          )}
+        >
+          <div />
+        </Modal>
+      )}
+      {cleanModalOpen && (
+        <Modal
+          open
+          onClose={closeCleanModal}
+          closeLabel={t('close')}
+          title={t('manager.cleanMergedTitle')}
+          className={css.cleanDialog ?? ''}
+          footer={(
+            <>
+              <Button variant="outline" disabled={cleaningMerged} onClick={closeCleanModal}>{t('cancel')}</Button>
+              <Button
+                variant="primary"
+                disabled={cleaningMerged || mergedCandidates.length === 0}
+                onClick={confirmCleanMerged}
+              >
+                {cleaningMerged
+                  ? t('manager.cleanMergedBusy')
+                  : t('manager.cleanMergedConfirm', { n: mergedCandidates.length })}
+              </Button>
+            </>
+          )}
+        >
+          <div className={css.cleanBody}>
+            <p className={css.cleanDesc}>{t('manager.cleanMergedDesc')}</p>
+            {mergedCandidates.length === 0 ? (
+              <div className={css.empty}>{t('manager.cleanMergedEmpty')}</div>
+            ) : (
+              <ul className={css.cleanList}>
+                {mergedCandidates.map(entry => (
+                  <li key={entry.path} className={css.cleanItem}>
+                    <div className={css.cleanItemHead}>
+                      <span className={css.cleanRepo}>{entry.repoName}</span>
+                      <span className={css.cleanSep}>/</span>
+                      <span className={css.cleanBranch}>{entry.branch}</span>
+                    </div>
+                    <PathLabel path={entry.path} className={css.rowPath ?? ''} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </Modal>
+      )}
     </>
   )
 }

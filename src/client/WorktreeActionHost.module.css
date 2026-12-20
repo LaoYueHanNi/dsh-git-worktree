@@ -70,6 +70,10 @@
   outline-offset: -2px;
 }
 
+.branchRowActive {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
 .branchRow:disabled {
   opacity: 0.5;
   cursor: default;
@@ -174,6 +178,33 @@
   color: var(--dsw-alias-label-dimmed);
   padding: 12px 4px;
   text-align: center;
+}
+
+.emptyRepo {
+  padding: 14px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-2);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  text-align: center;
+}
+
+.carryOption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.carryHint {
+  margin: 0;
+  padding-left: 22px;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .error {

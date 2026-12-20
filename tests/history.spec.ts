@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { childProcessExec, type Exec } from '../src/git.ts'
-import { invalidateAuthorCache, readAuthors, readCommit, readHistory, resetAuthorCache } from '../src/history.ts'
+import { HistoryCancelledError, invalidateAuthorCache, readAuthors, readCommit, readHistory, resetAuthorCache, resolveAuthorScope } from '../src/history.ts'
 import { handleAuthors, handleCommit, handleHistory, type RouteDeps } from '../src/routes.ts'
 
 const directories: string[] = []
@@ -234,5 +234,45 @@ describe('branch author list cache', () => {
     const route = await handleAuthors({ exec: counting } as RouteDeps, { repoPath: cwd, ref: 'refs/heads/main', tip: listed.tip })
     expect(route).toEqual({ status: 200, body: listed })
     expect(walks).toBe(1)
+  }, 30_000)
+
+  it('streams author names via onStdout without buffering stdout, cancels via AbortSignal, and shares cache scope between main repo and linked worktree', async () => {
+    const streamExec = vi.fn<Exec>(async (_file, args, options) => {
+      if (args[0] === 'check-ref-format') return { code: 0, stdout: '', stderr: '' }
+      if (args[0] === 'log') {
+        options.onStdout?.('Car')
+        options.onStdout?.('a\0Bob\0Ca')
+        options.onStdout?.('ra\0')
+        return { code: 0, stdout: '', stderr: '' }
+      }
+      return { code: 0, stdout: '', stderr: '' }
+    })
+    const res = await readAuthors(streamExec, '/repo-stream', 'refs/heads/main', tip)
+    expect(res).toEqual({ tip, authors: ['Bob', 'Cara'].sort((a, b) => a.localeCompare(b)) })
+
+    const cancelled = new AbortController()
+    cancelled.abort()
+    await expect(readHistory(streamExec, '/repo-stream', 'refs/heads/main', tip, 0, cancelled.signal)).rejects.toBeInstanceOf(HistoryCancelledError)
+    const cancelledRoute = await handleHistory({ exec: streamExec } as RouteDeps, { repoPath: '/repo-stream', ref: 'refs/heads/main', tip }, cancelled.signal)
+    expect(cancelledRoute.status).toBe(499)
+
+    // Real linked worktree shares scope with main repo root
+    const { cwd, exec, git } = await fixture()
+    await git('commit', '--allow-empty', '-m', 'base')
+    const wt = join(cwd, '.dsh', 'gitworktree', 'feat-scope')
+    await mkdir(join(cwd, '.dsh', 'gitworktree'), { recursive: true })
+    await git('worktree', 'add', '-b', 'feat-scope', wt, 'HEAD')
+    expect(resolveAuthorScope(wt)).toBe(resolveAuthorScope(cwd))
+    const tipSha = await git('rev-parse', 'HEAD')
+    let walks = 0
+    const counting: Exec = (file, args, options) => {
+      if (args[0] === 'log') walks += 1
+      return exec(file, args, options)
+    }
+    await readAuthors(counting, wt, 'refs/heads/feat-scope', tipSha)
+    expect(walks).toBe(1)
+    invalidateAuthorCache(cwd)
+    await readAuthors(counting, wt, 'refs/heads/feat-scope', tipSha)
+    expect(walks).toBe(2)
   }, 30_000)
 })

@@ -185,6 +185,8 @@ function toProviderKind(forge: string): PrProviderKind | null {
   const lower = forge.toLowerCase()
   if (lower === 'github') return 'github'
   if (lower === 'gitlab') return 'gitlab'
+  if (lower === 'gitea' || lower === 'forgejo') return 'gitea'
+  if (lower === 'gitee') return 'gitee'
   return null
 }
 
@@ -192,6 +194,8 @@ function inferProviderFromHost(host: string): PrProviderKind | null {
   const lower = host.toLowerCase()
   if (lower === 'github.com' || lower.includes('github')) return 'github'
   if (lower === 'gitlab.com' || lower.includes('gitlab')) return 'gitlab'
+  if (lower === 'gitee.com' || lower.includes('gitee')) return 'gitee'
+  if (lower.includes('gitea') || lower.includes('forgejo') || lower === 'codeberg.org') return 'gitea'
   return null
 }
 
@@ -317,12 +321,35 @@ export function parsePrInput(input: string): ParsedPrInput | undefined {
     }
   }
 
+  // Gitea / Forgejo / Gitee: /<owner>/<repo>/pulls/<number>
+  const pullsMatch = /^\/([^/]+)\/([^/]+)\/pulls\/(\d+)(?:\/.*)?$/i.exec(parsedUrl.pathname)
+  if (pullsMatch !== null) {
+    const owner = pullsMatch[1]
+    const repo = pullsMatch[2]
+    const num = Number(pullsMatch[3])
+    if (owner !== undefined && repo !== undefined && Number.isSafeInteger(num) && num > 0) {
+      const provider: PrProviderKind = host === 'gitee.com' || host.includes('gitee') ? 'gitee' : 'gitea'
+      return {
+        kind: 'url',
+        provider,
+        host,
+        owner,
+        repo,
+        number: num,
+        canonicalUrl: `${parsedUrl.origin}/${owner}/${repo}/pulls/${num}`,
+      }
+    }
+  }
+
   return undefined
 }
 
 /** Canonical local branch name with provider prefix to avoid multi-host collisions. */
 export function formatPrBranchName(provider: PrProviderKind, number: number): string {
-  return provider === 'gitlab' ? `gitlab-mr-${number}` : `github-pr-${number}`
+  if (provider === 'gitlab') return `gitlab-mr-${number}`
+  if (provider === 'gitea') return `gitea-pr-${number}`
+  if (provider === 'gitee') return `gitee-pr-${number}`
+  return `github-pr-${number}`
 }
 
 /**
@@ -342,6 +369,19 @@ export function prRefSpec(provider: PrProviderKind, number: number): string {
     : `refs/pull/${number}/head`
 }
 
+function originFromRemote(remote: PrRemoteInfo): string {
+  try {
+    const parsed = new URL(remote.url.trim())
+    const proto = parsed.protocol.toLowerCase()
+    if (proto === 'http:' || proto === 'https:') {
+      return parsed.origin
+    }
+  } catch {
+    // SCP-like SSH remote; fall back to https://<host>
+  }
+  return `https://${remote.host}`
+}
+
 /** Build the canonical web URL for a PR/MR on a known remote, using `forge` when available. */
 export function buildCanonicalPrUrl(
   remote: PrRemoteInfo,
@@ -350,7 +390,7 @@ export function buildCanonicalPrUrl(
   forge?: ForgeServiceLike,
 ): string | null {
   if (remote.host === null || remote.owner === null || remote.repo === null) return null
-  if (forge !== undefined) {
+  if (forge !== undefined && (provider === 'github' || provider === 'gitlab')) {
     try {
       return forge.changeRequestUrl({
         repository: { forge: provider, host: remote.host, owner: remote.owner, name: remote.repo },
@@ -360,9 +400,10 @@ export function buildCanonicalPrUrl(
       // Provider for this forge family may not be registered; fall back to standard URL construction.
     }
   }
-  return provider === 'gitlab'
-    ? `https://${remote.host}/${remote.owner}/${remote.repo}/-/merge_requests/${number}`
-    : `https://${remote.host}/${remote.owner}/${remote.repo}/pull/${number}`
+  const origin = originFromRemote(remote)
+  if (provider === 'gitlab') return `${origin}/${remote.owner}/${remote.repo}/-/merge_requests/${number}`
+  if (provider === 'gitea' || provider === 'gitee') return `${origin}/${remote.owner}/${remote.repo}/pulls/${number}`
+  return `${origin}/${remote.owner}/${remote.repo}/pull/${number}`
 }
 
 /** Classify repository remotes using optional `ctx.forge` first, falling back to built-in URL parsing. */
@@ -408,9 +449,20 @@ export function pickDefaultRemote(remotes: readonly PrRemoteInfo[]): string | nu
   return remotes.find(r => r.provider !== null)?.name ?? remotes[0]?.name ?? null
 }
 
+function hostsCompatible(remoteHost: string, urlHost: string): boolean {
+  const a = remoteHost.toLowerCase()
+  const b = urlHost.toLowerCase()
+  if (a === b) return true
+  // Support common SSH aliases such as `ssh.github.com` <-> `github.com` or `github-work` <-> `github.com`.
+  if (a === `ssh.${b}` || b === `ssh.${a}`) return true
+  const baseB = b.split('.')[0]
+  if (baseB !== undefined && baseB.length >= 4 && !a.includes('.') && a.startsWith(baseB)) return true
+  return false
+}
+
 function sameRepo(remote: PrRemoteInfo, host: string, owner: string, repo: string): boolean {
   if (remote.host === null || remote.owner === null || remote.repo === null) return false
-  return remote.host.toLowerCase() === host.toLowerCase()
+  return hostsCompatible(remote.host, host)
     && remote.owner.toLowerCase() === owner.toLowerCase()
     && remote.repo.toLowerCase() === repo.toLowerCase()
 }

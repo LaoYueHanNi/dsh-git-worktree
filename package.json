@@ -1,7 +1,7 @@
 {
   "name": "@laoyuehanni/dsh-git-worktree",
   "version": "0.4.17",
-  "description": "DSH plugin: branch visibility and git worktree isolation for Web UI sessions",
+  "description": "DSH plugin: IDEA-style branch picker, full-history commit graph, safe push, PR/MR checkout & Git worktree lifecycle manager",
   "icon": "./icon.svg",
   "keywords": [
     "dsh",

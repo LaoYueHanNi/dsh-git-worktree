@@ -3,7 +3,7 @@
  * remote-twin, reuse, stale-prune), switch (live-occupancy refusal). Run
  * manually after M1 build changes.
  */
-import { mkdtemp, mkdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -12,7 +12,7 @@ import { childProcessExec, addWorktree, addWorktreeCutout, cutoutBranchName, pro
 
 const run = promisify(execFile)
 
-const root = await mkdtemp(join(tmpdir(), 'dsh-gwt-smoke-'))
+const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-gwt-smoke-')))
 const repo = join(root, 'my-repo')
 const store = join(root, 'store')
 const fail = (label) => { console.log(`FAIL ${label}`); process.exitCode = 1 }

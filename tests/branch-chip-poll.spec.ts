@@ -86,11 +86,14 @@ vi.mock('react', async (importOriginal) => ({ ...await importOriginal<typeof imp
 vi.mock('../src/client/api.ts', () => ({
   fetchStatus: vi.fn(), fetchHead: vi.fn(),
   requestCreateBranch: vi.fn(), requestDeleteBranch: vi.fn(), requestFetch: vi.fn(),
-  requestInspectWorktree: vi.fn(), requestRenameBranch: vi.fn(), requestSwitch: vi.fn(),
+  requestInspectWorktree: vi.fn(), requestMergeCleanupWorktree: vi.fn(),
+  requestRenameBranch: vi.fn(), requestRestoreBranch: vi.fn(), requestSwitch: vi.fn(),
   requestUpdate: vi.fn(), requestWorktree: vi.fn(), requestWorktreeCutout: vi.fn(),
   requestPush: vi.fn(), requestPushPlan: vi.fn(),
 }))
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({ Button: 'button', IconBranchOutlineRegular: 'svg', MenuItemButton: 'button', Toast: 'span' }))
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+  Button: 'button', Checkbox: 'input', IconBranchOutlineRegular: 'svg', MenuItemButton: 'button', Modal: 'modal', Toast: 'span',
+}))
 vi.mock('../src/client/BranchMenu.tsx', () => ({ BranchMenu: 'div' }))
 vi.mock('../src/client/PushDialog.tsx', () => ({ PushDialog: 'push-dialog' }))
 vi.mock('../src/client/SyncProgress.tsx', () => ({ SyncProgress: 'sync-progress' }))

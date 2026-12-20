@@ -110,6 +110,7 @@ import {
   Tag,
   Toast,
   writeClipboard,
+  type TagTone,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { branchNameIssue } from '../normalize.ts'
@@ -120,6 +121,7 @@ import {
 import { dispatchBranchMenuKeyDown } from './branch-keyboard.ts'
 import { PrCheckoutGlyph } from './CheckoutPrModal.tsx'
 import { CommitGraph } from './CommitGraph.tsx'
+import { formatBranchChatRef, sendReferenceToChat } from './composer-insert.ts'
 import { hostFrameTop } from './frame-top.ts'
 import { graphOpenAfter } from './graph-open.ts'
 import { emitToast, hasGlobalToastHost } from './toast-bus.ts'
@@ -138,6 +140,8 @@ export interface BranchConfirmFly {
   targetBranch?: string
   /** Optional status badge paired with `targetBranch` (e.g. "branch kept"). */
   targetBadge?: string
+  /** Optional tone for `targetBadge` (defaults to `'neutral'`). */
+  targetBadgeTone?: TagTone
   /** Optional directory path shown below the target branch inside the card. */
   targetPath?: string
   /** Legacy subject line fallback when `targetBranch` is omitted. */
@@ -146,6 +150,8 @@ export interface BranchConfirmFly {
    * archived-sessions facts), each on its own subdued row — the ask states
    * the action, the details state its price. */
   details?: React.ReactNode
+  /** Optional trailing option rendered below details/input (e.g. checkbox). */
+  footerOption?: React.ReactNode
   /** Confirm-button label (progress text while busy). */
   confirmLabel: string
   /** Cancel-button label. */
@@ -179,9 +185,11 @@ export interface PopConfirmBodyProps {
   ask: string
   targetBranch?: string
   targetBadge?: string
+  targetBadgeTone?: TagTone
   targetPath?: string
   subject?: string
   details?: React.ReactNode
+  footerOption?: React.ReactNode
   busy: boolean
   draft?: string
   onDraftChange?: (value: string) => void
@@ -197,9 +205,11 @@ export function PopConfirmBody({
   ask,
   targetBranch,
   targetBadge,
+  targetBadgeTone = 'neutral',
   targetPath,
   subject,
   details,
+  footerOption,
   busy,
   draft,
   onDraftChange,
@@ -220,7 +230,7 @@ export function PopConfirmBody({
             <div className={css.popSubjectRow}>
               <IconBranchOutlineRegular size={13} />
               <span className={css.popSubjectName} title={displayBranch}>{displayBranch}</span>
-              {targetBadge !== undefined && <Tag tone="neutral">{targetBadge}</Tag>}
+              {targetBadge !== undefined && <Tag tone={targetBadgeTone}>{targetBadge}</Tag>}
             </div>
           )}
           {targetPath !== undefined && (
@@ -254,6 +264,7 @@ export function PopConfirmBody({
           )}
         </>
       )}
+      {footerOption}
     </>
   )
 }
@@ -314,6 +325,12 @@ export interface BranchMenuProps {
    * hop's surfaces): a removal launched from inside a worktree session
    * always targets some OTHER worktree — the session's own never renders. */
   onRemoveWorktree: (path: string, branch: string) => void
+  /** True when the current session is inside a linked worktree (hides main-only
+   * verbs such as merge-into-current & clean up). */
+  inWorktree?: boolean
+  /** Stage the fast-forward merge & cleanup confirmation dialog for a linked
+   * worktree row (offered only in main-checkout mode). */
+  onMergeCleanup?: (path: string, branch: string) => void
   /** True when the worktree directory holds a RUNNING session — its removal
    * item renders disabled with the reason on hover (the manager dialog's
    * withhold rule, same cause). */
@@ -391,6 +408,33 @@ function persistSandboxNoticeDismissed(): void {
   } catch {
     // Storage unavailable (private mode / restricted iframe) — in-memory dismissal still holds.
   }
+}
+
+let sandboxNoticeDismissedCache: boolean | null = null
+const sandboxNoticeListeners = new Set<() => void>()
+
+function getSandboxNoticeDismissed(): boolean {
+  if (sandboxNoticeDismissedCache === true) return true
+  const stored = readSandboxNoticeDismissed()
+  if (stored) sandboxNoticeDismissedCache = true
+  return stored
+}
+
+function subscribeSandboxNoticeDismissed(listener: () => void): () => void {
+  sandboxNoticeListeners.add(listener)
+  return () => { sandboxNoticeListeners.delete(listener) }
+}
+
+function dismissSandboxNotice(): void {
+  sandboxNoticeDismissedCache = true
+  persistSandboxNoticeDismissed()
+  for (const listener of sandboxNoticeListeners) listener()
+}
+
+/** Reset the in-memory Windows sandbox notice dismissal state (used by tests). */
+export function resetSandboxNoticeDismissedForTest(): void {
+  sandboxNoticeDismissedCache = null
+  sandboxNoticeListeners.clear()
 }
 
 /** Horizontal ellipsis glyph for the trailing row-action trigger. */
@@ -573,10 +617,15 @@ const clearTooltip = (button: HTMLButtonElement): void => {
  * @returns null while closed or unplaced; otherwise the portaled card (+flyout).
  */
 export function BranchMenu({
-  open, repoPath, anchorRef, rows, currentBranch, confirm, onSelect, canCreate, canAdopt, canWorktree, onWorktree, onCutWorktree, onRemoveWorktree, worktreeRemovalBlocked, onCreate, onRename, onDelete, busy, onFetch, fetchBusy, onUpdate, onPush, onCheckoutPr, hasRemotes, updateBusy, onClose, defaultGraph = false, branchEpoch = 0, sandboxGitWriteRestricted = false, t,
+  open, repoPath, anchorRef, rows, currentBranch, confirm, onSelect, canCreate, canAdopt, canWorktree, onWorktree, onCutWorktree, onRemoveWorktree, inWorktree = false, onMergeCleanup, worktreeRemovalBlocked, onCreate, onRename, onDelete, busy, onFetch, fetchBusy, onUpdate, onPush, onCheckoutPr, hasRemotes, updateBusy, onClose, defaultGraph = false, branchEpoch = 0, sandboxGitWriteRestricted = false, t,
 }: BranchMenuProps) {
   const cardRef = useRef<HTMLDivElement>(null)
-  const [sandboxNoticeDismissed, setSandboxNoticeDismissed] = useState<boolean>(readSandboxNoticeDismissed)
+  const [sandboxNoticeDismissed, setSandboxNoticeDismissed] = useState<boolean>(getSandboxNoticeDismissed)
+  useEffect(() => {
+    const sync = (): void => { setSandboxNoticeDismissed(getSandboxNoticeDismissed()) }
+    sync()
+    return subscribeSandboxNoticeDismissed(sync)
+  }, [])
   const [graphOpen, setGraphOpen] = useState(false)
   const [menuWasOpen, setMenuWasOpen] = useState(open)
   if (open !== menuWasOpen) {
@@ -592,9 +641,15 @@ export function BranchMenu({
       setBranchesHidden(false)
       return
     }
-    if (typeof window !== 'undefined' && window.innerWidth <= 640) {
-      setBranchesHidden(true)
+    const syncNarrow = (): void => {
+      if (typeof window !== 'undefined' && window.innerWidth <= 640) {
+        setBranchesHidden(true)
+      }
     }
+    syncNarrow()
+    if (typeof window === 'undefined') return
+    window.addEventListener('resize', syncNarrow)
+    return () => { window.removeEventListener('resize', syncNarrow) }
   }, [graphOpen])
   const graphEscapeRef = useRef<(() => boolean) | null>(null)
   const graphAnimationRef = useRef<Animation | null>(null)
@@ -817,6 +872,27 @@ export function BranchMenu({
     : browsingRow?.name ?? currentBranch
   const browsingRef = browsingRow?.kind === 'remote' ? `refs/remotes/${browsingBranch}`
     : browsingBranch && browsingBranch !== 'HEAD' ? `refs/heads/${browsingBranch}` : 'HEAD'
+  const [debouncedBrowsing, setDebouncedBrowsing] = useState<{ ref: string; branch: string }>({
+    ref: browsingRef,
+    branch: browsingBranch || 'HEAD',
+  })
+  useEffect(() => {
+    const nextBranch = browsingBranch || 'HEAD'
+    if (!graphOpen) {
+      setDebouncedBrowsing({ ref: browsingRef, branch: nextBranch })
+      return
+    }
+    if (debouncedBrowsing.ref === browsingRef) {
+      if (debouncedBrowsing.branch !== nextBranch) {
+        setDebouncedBrowsing({ ref: browsingRef, branch: nextBranch })
+      }
+      return
+    }
+    const timer = setTimeout(() => {
+      setDebouncedBrowsing({ ref: browsingRef, branch: nextBranch })
+    }, 120)
+    return () => { clearTimeout(timer) }
+  }, [graphOpen, browsingRef, browsingBranch, debouncedBrowsing.ref, debouncedBrowsing.branch])
 
   /** Every folder key that renders a header — the expand/collapse-all
    * button's scope (group-prefixed, see groupKey). */
@@ -844,6 +920,7 @@ export function BranchMenu({
     // and a linked-worktree session excludes its own worktree from the hop
     // group). Then center the row one frame later, once the re-render has
     // committed.
+    if (graphOpen && branchesHidden) setBranchesHidden(false)
     setLocalGroupOpen(true)
     setExpanded(prev => {
       const next = new Set(prev)
@@ -1160,6 +1237,7 @@ export function BranchMenu({
       // anchor — without it its confirm button unmounts the picker on
       // pointerdown and the rename never fires.
       if (ctxCardRef.current?.contains(event.target as Node) === true) return
+      if (event.target instanceof Element && event.target.closest('[data-commit-ctx]') !== null) return
       if (renameFlyRef.current?.contains(event.target as Node) === true) return
       if (cardRef.current?.contains(event.target as Node) === true) return
       if (flyRef.current?.contains(event.target as Node) === true) return
@@ -1440,15 +1518,6 @@ export function BranchMenu({
     return out
   }
 
-  /** Does any leaf under these nodes match the needle? */
-  const subtreeMatches = (nodes: TreeNode[]): boolean => {
-    for (const node of nodes) {
-      if (node.leaf !== null && node.leaf.name.toLowerCase().includes(needle)) return true
-      if (subtreeMatches(node.children)) return true
-    }
-    return false
-  }
-
   /** One top-level group header (local/remote branches): the folder-header
    * posture with its own open flag — toggling flips the flag, never a key
    * in the expanded path set. `menuGroupTop` lifts the tone above the
@@ -1536,6 +1605,7 @@ export function BranchMenu({
   const renderMoreButton = (row: BranchRow | null, name: string): React.ReactNode => (
     <button
       type="button"
+      tabIndex={-1}
       className={css.menuRowMore}
       data-branch-more={name}
       aria-label={t('rowMoreActions')}
@@ -1653,25 +1723,19 @@ export function BranchMenu({
     return out
   }
 
-  /** Search view: keep matching leaves AND their ancestor folders (IDEA's
-   * filter keeps the path), hide non-matching siblings, force every kept
-   * folder open, and highlight the hit substring. No chain compression —
-   * the full ancestor path is exactly the context the search is for. */
-  /** Needle-matching leaf count of a tree: the search-view group header
-   * must count the MATCHES under it, not the whole group — a full count
-   * above two filtered rows reads as a lie. */
-  const searchLeafCount = (nodes: TreeNode[]): number =>
-    nodes.reduce((sum, node) => sum
-      + (node.leaf !== null && node.leaf.name.toLowerCase().includes(needle) ? 1 : 0)
-      + searchLeafCount(node.children), 0)
-
-  const renderSearch = (nodes: TreeNode[], depth: number, prefix: string): React.ReactNode[] => {
-    const out: React.ReactNode[] = []
+  /** Single-pass bottom-up search tree render: keeps matching leaves and their
+   * ancestor folders while computing exact match counts in O(N). */
+  const renderSearchTree = (nodes: TreeNode[], depth: number, prefix: string): { items: React.ReactNode[]; count: number } => {
+    const items: React.ReactNode[] = []
+    let count = 0
     for (const node of nodes) {
       const leafHit = node.leaf !== null && node.leaf.name.toLowerCase().includes(needle)
-      const childHit = subtreeMatches(node.children)
+      const childResult = node.children.length > 0
+        ? renderSearchTree(node.children, depth + 1, prefix)
+        : { items: [], count: 0 }
       if (leafHit) {
-        out.push(
+        count += 1
+        items.push(
           <div
             key={`${prefix}${node.path}`}
             className={rowClass(node.path)}
@@ -1697,8 +1761,9 @@ export function BranchMenu({
           </div>,
         )
       }
-      if (childHit) {
-        out.push(
+      if (childResult.count > 0) {
+        count += childResult.count
+        items.push(
           <div
             key={`${prefix}search:${node.path}`}
             role="presentation"
@@ -1708,13 +1773,13 @@ export function BranchMenu({
           >
             <IconChevronDownOutlineRegular size={12} className={css.menuGroupChevron} />
             <span className={css.menuGroupLabel}>{renderLabel(node.segment)}</span>
-            <span className={css.menuGroupCount}>({node.total})</span>
+            <span className={css.menuGroupCount}>({childResult.count})</span>
           </div>,
         )
-        out.push(...renderSearch(node.children, depth + 1, prefix))
+        items.push(...childResult.items)
       }
     }
-    return out
+    return { items, count }
   }
 
   /** The row menu's items — for a BRANCH row, the six-verb set (签出 /
@@ -1829,6 +1894,18 @@ export function BranchMenu({
           })
         },
       })
+      ctxItems.push({
+        id: 'send-to-chat',
+        label: t('ctxSendToChat'),
+        icon: <IconRightUpOutlineRegular size={14} />,
+        run: () => {
+          setCtx(null)
+          void sendReferenceToChat(formatBranchChatRef(name)).then((outcome) => {
+            if (outcome === 'inserted') emitToast(t('sentToChat'), 'success')
+            else if (outcome === 'copied') emitToast(t('copiedRefForChat'), 'success')
+          })
+        },
+      })
       // The destructive verb rides LAST (the branch rows put 删除分支 at the
       // bottom of their write block too): hop and copy are free, removal is
       // the one item that costs. It stages the owner's confirm — never runs
@@ -1838,6 +1915,21 @@ export function BranchMenu({
       // git refuses `worktree remove` on the main working tree.
       if (row?.path !== undefined && row.mainWorktree !== true) {
         const blocked = worktreeRemovalBlocked(row.path)
+        if (!inWorktree && onMergeCleanup !== undefined) {
+          ctxItems.push({
+            id: 'merge-cleanup',
+            label: t('ctxMergeCleanup'),
+            icon: <IconBranchOutlineRegular size={14} />,
+            ...blocked ? { disabled: true, title: t('manager.running') } : {},
+            run: () => {
+              confirmRef.current?.onCancel()
+              markPoint()
+              setCtx(null)
+              stagePending(buttonOf(name), name)
+              onMergeCleanup(row.path ?? '', name)
+            },
+          })
+        }
         ctxItems.push({
           id: 'remove-worktree',
           label: t('worktreeRemove.menu'),
@@ -1975,6 +2067,18 @@ export function BranchMenu({
           })
         },
       })
+      ctxItems.push({
+        id: 'send-to-chat',
+        label: t('ctxSendToChat'),
+        icon: <IconRightUpOutlineRegular size={14} />,
+        run: () => {
+          setCtx(null)
+          void sendReferenceToChat(formatBranchChatRef(name)).then((outcome) => {
+            if (outcome === 'inserted') emitToast(t('sentToChat'), 'success')
+            else if (outcome === 'copied') emitToast(t('copiedRefForChat'), 'success')
+          })
+        },
+      })
     }
   }
 
@@ -1984,9 +2088,14 @@ export function BranchMenu({
    * flyout (and near a viewport edge the menu had already detached from
    * it), so the ask has to carry it. No base = the toolbar-era in-place
    * create, which has nothing to name. */
+  const createBaseLabel = createBase === undefined
+    ? ''
+    : /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(createBase)
+      ? createBase.slice(0, 7)
+      : displayNameOf(createBase)
   const createAsk = createBase === undefined
     ? t('createFlyAsk')
-    : t('createFlyAskFrom', { branch: displayNameOf(createBase) })
+    : t('createFlyAskFrom', { branch: createBaseLabel })
 
   /**
    * Arrow/Enter/Home/End inside the row menu. Items are read from the DOM
@@ -2114,7 +2223,7 @@ export function BranchMenu({
               // force-expanded list with no folders to fold, so the button
               // would toggle state nobody can see (and then surprise the
               // user with it once the query clears).
-              disabled={rows.length === 0 || needle !== ''}
+              disabled={rows.length === 0 || needle !== '' || (graphOpen && branchesHidden)}
               onClick={toggleAll}
             >
               {allExpanded ? <IconChevronUpOutlineRegular size={14} /> : <IconChevronDownOutlineRegular size={14} />}
@@ -2131,8 +2240,7 @@ export function BranchMenu({
                   title={t('sandboxWinWorktreeNoticeDismiss')}
                   aria-label={t('sandboxWinWorktreeNoticeDismiss')}
                   onClick={() => {
-                    persistSandboxNoticeDismissed()
-                    setSandboxNoticeDismissed(true)
+                    dismissSandboxNotice()
                   }}
                 >
                   ×
@@ -2160,30 +2268,33 @@ export function BranchMenu({
                     </>
                   )}
                 </>
-              ) : (
-                <>
-                  {grouped.localRows.some(row => row.name.toLowerCase().includes(needle)) && (
-                    <>
-                      {renderGroupHeader(t('menuLocalBranches'), searchLeafCount(localTree), true)}
-                      {renderSearch(localTree, 1, 'local:')}
-                    </>
-                  )}
-                  {pickableWorktreeRows.some(row => row.name.toLowerCase().includes(needle)) && (
-                    <>
-                      {renderGroupHeader(t('menuWorktrees'), pickableWorktreeRows.filter(row => row.name.toLowerCase().includes(needle)).length, true)}
-                      {pickableWorktreeRows
-                        .filter(row => row.name.toLowerCase().includes(needle))
-                        .map(row => renderFlatLeaf(row, 'worktree:'))}
-                    </>
-                  )}
-                  {grouped.remoteDisplayRows.some(row => row.name.toLowerCase().includes(needle)) && (
-                    <>
-                      {renderGroupHeader(t('menuRemoteBranches'), searchLeafCount(remoteTree), true)}
-                      {renderSearch(remoteTree, 1, 'remote:')}
-                    </>
-                  )}
-                </>
-              )}
+              ) : (() => {
+                const localSearch = renderSearchTree(localTree, 1, 'local:')
+                const worktreeMatches = pickableWorktreeRows.filter(row => row.name.toLowerCase().includes(needle))
+                const remoteSearch = renderSearchTree(remoteTree, 1, 'remote:')
+                return (
+                  <>
+                    {localSearch.count > 0 && (
+                      <>
+                        {renderGroupHeader(t('menuLocalBranches'), localSearch.count, true)}
+                        {localSearch.items}
+                      </>
+                    )}
+                    {worktreeMatches.length > 0 && (
+                      <>
+                        {renderGroupHeader(t('menuWorktrees'), worktreeMatches.length, true)}
+                        {worktreeMatches.map(row => renderFlatLeaf(row, 'worktree:'))}
+                      </>
+                    )}
+                    {remoteSearch.count > 0 && (
+                      <>
+                        {renderGroupHeader(t('menuRemoteBranches'), remoteSearch.count, true)}
+                        {remoteSearch.items}
+                      </>
+                    )}
+                  </>
+                )
+              })()}
               {/* Two distinct empties: a filter that matched nothing
                 * ("no MATCHES") versus a menu with no rows at all — a
                 * detached HEAD's started worktree session, a fresh repo.
@@ -2214,13 +2325,39 @@ export function BranchMenu({
           </div>
           {graphOpen && (
             <CommitGraph
-              key={`${repoPath}:${browsingRef}`}
               repoPath={repoPath}
-              branchRef={browsingRef}
+              branchRef={debouncedBrowsing.ref}
               branchEpoch={branchEpoch}
               branchesHidden={branchesHidden}
               onToggleBranches={() => { setBranchesHidden(hidden => !hidden) }}
-              branch={browsingBranch || 'HEAD'}
+              branch={debouncedBrowsing.branch}
+              {...(canCreate
+                ? {
+                    onCreateBranchFromCommit: (oid: string, point?: { x: number; y: number }) => {
+                      confirmRef.current?.onCancel()
+                      setRenaming(null)
+                      setCtx(null)
+                      ctxPointRef.current = point ?? null
+                      setDraft('')
+                      setCreateBase(oid)
+                      setCreateCheckout(false)
+                      setCreating(true)
+                    },
+                  }
+                : {})}
+              {...(canWorktree
+                ? {
+                    onCreateWorktreeFromCommit: (oid: string, point?: { x: number; y: number }) => {
+                      confirmRef.current?.onCancel()
+                      setCreating(false)
+                      setRenaming(null)
+                      setCtx(null)
+                      ctxPointRef.current = point ?? null
+                      stagePending(null, oid)
+                      onCutWorktree(oid)
+                    },
+                  }
+                : {})}
               escapeRef={graphEscapeRef}
               t={t}
               onClose={onClose}

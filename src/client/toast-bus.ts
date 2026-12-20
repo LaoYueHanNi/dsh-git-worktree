@@ -10,11 +10,18 @@
  * @module git-worktree/client/toast-bus
  */
 
+/** Optional inline action button attached to a toast (e.g. Undo branch delete). */
+export interface ToastAction {
+  readonly label: string
+  readonly onClick: () => void | Promise<void>
+}
+
 /** One queued toast banner. */
 export interface QueuedToast {
   readonly seq: number
   readonly text: string
   readonly tone?: 'success'
+  readonly action?: ToastAction
 }
 
 type Listener = () => void
@@ -32,10 +39,20 @@ function notify(): void {
  * Push a toast message onto the global sequential queue.
  * @param text - localized message to display.
  * @param tone - optional `'success'` tone for affirmative confirmations.
+ * @param action - optional inline action button (e.g. one-click undo).
  */
-export function emitToast(text: string, tone?: 'success'): void {
+export function emitToast(text: string, tone?: 'success', action?: ToastAction): void {
+  const tail = queue[queue.length - 1]
+  if (tail !== undefined && tail.text === text && tail.action === undefined && action === undefined) {
+    return
+  }
   nextSeq += 1
-  const entry: QueuedToast = tone === undefined ? { seq: nextSeq, text } : { seq: nextSeq, text, tone }
+  const entry: QueuedToast = {
+    seq: nextSeq,
+    text,
+    ...(tone === undefined ? {} : { tone }),
+    ...(action === undefined ? {} : { action }),
+  }
   queue = [...queue, entry]
   notify()
 }

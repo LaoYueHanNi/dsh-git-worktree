@@ -77,6 +77,13 @@ export interface BranchChipInjected {
    */
   removeWorktree: (path: string, force: boolean) => Promise<void>
   /**
+   * Run only the DSH-side cleanup (archive sessions + delete workspace) after
+   * the host has already removed the git worktree (e.g. `/merge-cleanup`).
+   */
+  cleanupWorktreeDsh?: (path: string) => Promise<void>
+  /** Notify the client workspace git cache that a worktree path was removed. */
+  onWorktreeRemoved?: (path: string) => void
+  /**
    * The lazy auto-prune, run AFTER a worktree creation has fully landed
    * (fire-and-forget on the caller's side): reads the switches from the
    * settings scope, scans the storage root, and walks the overflow through

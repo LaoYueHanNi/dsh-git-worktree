@@ -29,6 +29,10 @@ export interface HistoryBody {
   offset?: string
   /** The branch moved or the user reloaded: drop cached author lists for this repository. */
   freshAuthors?: boolean
+  /** Optional server-side subject/hash search query. */
+  query?: string
+  /** Optional server-side exact author name filter. */
+  author?: string
 }
 
 export interface HistoryCommit {
@@ -86,9 +90,18 @@ export const ROUTE_BRANCH = `${ROUTE_PREFIX}/branch`
  * repository-wide; worktree HEADs pointing at it follow). */
 export const ROUTE_BRANCH_RENAME = `${ROUTE_PREFIX}/branch-rename`
 
-/** POST ROUTE_PREFIX/branch-delete — delete a LOCAL branch (`-d`, merged
- * only; git refuses the rest). */
+/** POST ROUTE_PREFIX/branch-delete — delete a LOCAL branch (`-d`, or `-D` when
+ * `force: true` is explicitly confirmed). */
 export const ROUTE_BRANCH_DELETE = `${ROUTE_PREFIX}/branch-delete`
+
+/** POST ROUTE_PREFIX/branch-restore — restore a recently deleted LOCAL branch
+ * at its recorded tip OID (`git branch <name> <oid>`, never overwrites). */
+export const ROUTE_BRANCH_RESTORE = `${ROUTE_PREFIX}/branch-restore`
+
+/** POST ROUTE_PREFIX/merge-cleanup — fast-forward merge a linked worktree
+ * branch into the current checkout, then remove the worktree and delete its
+ * branch. */
+export const ROUTE_MERGE_CLEANUP = `${ROUTE_PREFIX}/merge-cleanup`
 
 /** POST ROUTE_PREFIX/fetch — sync remote-tracking refs (fetch every remote + prune).
  * Streams {@link SyncFrame} lines (NDJSON) so a long transfer can show progress. */
@@ -292,6 +305,10 @@ export interface CreateWorktreeBody {
   /** Cutout only (when `name` is omitted): generate a random `<stem>-<4hex>`
    * branch name instead of the sequential `<branch>-wt` suffix. */
   random?: boolean
+  /** Copy current uncommitted changes (tracked diff + untracked files) from
+   * `repoPath` into the newly created worktree without touching the source
+   * working tree. */
+  carryChanges?: boolean
 }
 
 /** POST worktree response body. */
@@ -315,6 +332,12 @@ export interface CreateWorktreeResult {
    * worktree failed for one or more files: the worktree was created anyway,
    * this carries a summary of the failed copies for the client to toast. */
   copyWarning?: string
+  /** Present only when `carryChanges` was enabled and copying/applying
+   * uncommitted changes partially failed: the worktree was created anyway. */
+  carryWarning?: string
+  /** Present only when the user-configured global `postCreateCommand` failed
+   * or timed out: the worktree was created anyway. */
+  postCreateCommandWarning?: string
 }
 
 /** POST switch request body. */
@@ -379,12 +402,65 @@ export interface DeleteBranchBody {
   repoPath: string
   /** The branch to delete (a LOCAL name; remote branches are not ours). */
   name: string
+  /** True: force-delete (`git branch -D`) after explicit confirmation for an
+   * unmerged branch. Default false (`git branch -d`). */
+  force?: boolean
 }
 
 /** POST branch-delete response body. */
 export interface DeleteBranchResult {
   /** The branch that was deleted. */
   branch: string
+  /** Recorded tip OID before deletion, enabling one-click undo restore. */
+  oid?: string
+}
+
+/** POST branch-restore request body. */
+export interface RestoreBranchBody {
+  /** Any directory inside the repository. */
+  repoPath: string
+  /** Local branch name to recreate. */
+  name: string
+  /** Commit OID captured before deletion. */
+  oid: string
+}
+
+/** POST branch-restore response body. */
+export interface RestoreBranchResult {
+  /** The restored branch name. */
+  branch: string
+  /** The commit OID the branch was restored to. */
+  oid: string
+}
+
+/** POST merge-cleanup request body. */
+export interface MergeCleanupBody {
+  /** Current checkout directory (e.g. main worktree) that receives the fast-forward merge. */
+  repoPath: string
+  /** Linked worktree directory to remove after merge succeeds. */
+  worktreePath: string
+  /** Local branch checked out in `worktreePath` to fast-forward merge and delete. */
+  branch: string
+}
+
+/** POST merge-cleanup response body. */
+export interface MergeCleanupResult {
+  /** Always true on 200. */
+  merged: true
+  /** The merged worktree branch. */
+  branch: string
+  /** Target branch in `repoPath` that received the fast-forward merge. */
+  targetBranch: string
+  /** The removed linked worktree directory path. */
+  path: string
+  /** Whether only a stale worktree registration was pruned. */
+  pruned: boolean
+  /** Whether the local branch was deleted after worktree removal. */
+  branchDeleted: boolean
+  /** Tip OID of the deleted branch (if deleted), for optional undo. */
+  branchOid?: string
+  /** Non-fatal warning if the branch could not be deleted after worktree removal. */
+  branchWarning?: string
 }
 
 /** POST fetch request body. */
@@ -480,6 +556,9 @@ export interface GroupWorkspacesResult {
 export interface InspectWorktreeBody {
   /** The worktree directory to inspect (absolute). */
   path: string
+  /** When true, also check whether the worktree's checked-out branch is
+   * already merged into the main repository HEAD. */
+  includeMerged?: boolean
 }
 
 /** POST inspect response body — the facts the remove-confirm dialog shows. */
@@ -491,6 +570,9 @@ export interface InspectWorktreeResult {
    * upstream. Purely informational: the branch ref survives the removal, so
    * these commits are NOT lost. */
   ahead?: number
+  /** Present when `includeMerged: true` was requested and the branch merge
+   * state relative to the main repository HEAD could be determined. */
+  merged?: boolean
 }
 
 /** POST remove request body. */
@@ -649,6 +731,8 @@ export interface DeferredWorktreeSpec {
   readonly name?: string
   /** Generate a random `<stem>-<4hex>` branch name when `cutout` is true and `name` is absent. */
   readonly random?: boolean
+  /** Copy current uncommitted changes from `repoPath` into the new worktree. */
+  readonly carryChanges?: boolean
   /** Present when this deferred slot checks out or enters a PR/MR worktree on the first turn. */
   readonly pr?: DeferredPrCheckoutSpec
 }
@@ -682,6 +766,8 @@ export interface DeferredWorktreeCompleted {
   readonly fetchWarning?: string
   readonly excludeWarning?: string
   readonly copyWarning?: string
+  readonly carryWarning?: string
+  readonly postCreateCommandWarning?: string
   readonly trackPrUrl?: string
 }
 
@@ -699,6 +785,7 @@ export interface ArmDeferredWorktreeBody {
   readonly cutout?: boolean
   readonly name?: string
   readonly random?: boolean
+  readonly carryChanges?: boolean
   readonly pr?: DeferredPrCheckoutSpec
 }
 
@@ -709,7 +796,7 @@ export interface DeferredWorktreeActionBody {
 }
 
 /** Supported code-hosting provider kinds for PR/MR checkout. */
-export type PrProviderKind = 'github' | 'gitlab'
+export type PrProviderKind = 'github' | 'gitlab' | 'gitea' | 'gitee'
 
 /** Machine-readable error codes emitted by PR/MR routes for localized UI handling. */
 export type PrErrorCode =

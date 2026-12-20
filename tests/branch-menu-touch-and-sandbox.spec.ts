@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as React from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { BranchMenu, WIN_SANDBOX_NOTICE_DISMISSED_KEY, type BranchMenuProps } from '../src/client/BranchMenu.tsx'
+import {
+  BranchMenu,
+  WIN_SANDBOX_NOTICE_DISMISSED_KEY,
+  resetSandboxNoticeDismissedForTest,
+  type BranchMenuProps,
+} from '../src/client/BranchMenu.tsx'
 import { zh } from '../src/client/locales.ts'
 
 const hooks = vi.hoisted(() => {
@@ -13,62 +18,103 @@ const hooks = vi.hoisted(() => {
   let output: unknown
   const same = (a: readonly unknown[] | undefined, b: readonly unknown[] | undefined) =>
     a !== undefined && b !== undefined && a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
-  function memo<T>(fn: () => T, deps: readonly unknown[]): T {
-    const index = cursor++
-    if (!slots[index] || !same(slots[index]?.deps, deps)) slots[index] = { value: fn(), deps }
-    return slots[index]?.value as T
-  }
-  function effect(fn: () => (() => void) | void, deps?: readonly unknown[]): void {
-    const index = cursor++
-    const previous = slots[index]
-    if (previous && same(previous.deps, deps)) return
-    slots[index] = { deps }
-    effects.push(() => {
-      previous?.cleanup?.()
-      slots[index]!.cleanup = fn() ?? undefined
-    })
-  }
-  return {
-    useState<T>(initial: T | (() => T)) {
-      const index = cursor++
-      slots[index] ??= { value: typeof initial === 'function' ? (initial as () => T)() : initial }
-      return [slots[index]!.value as T, (next: T | ((previous: T) => T)) => {
-        const value = typeof next === 'function' ? (next as (previous: T) => T)(slots[index]!.value as T) : next
-        if (!Object.is(value, slots[index]!.value)) {
-          slots[index]!.value = value
-          dirty = true
+  function makeRunner() {
+    let slots: Slot[] = []
+    let cursor = 0
+    let dirty = true
+    let effects: Array<() => void> = []
+    let output: unknown
+    return {
+      useState<T>(initial: T | (() => T)) {
+        const index = cursor++
+        slots[index] ??= { value: typeof initial === 'function' ? (initial as () => T)() : initial }
+        return [slots[index]!.value as T, (next: T | ((previous: T) => T)) => {
+          const value = typeof next === 'function' ? (next as (previous: T) => T)(slots[index]!.value as T) : next
+          if (!Object.is(value, slots[index]!.value)) {
+            slots[index]!.value = value
+            dirty = true
+          }
+        }] as const
+      },
+      useRef<T>(initial: T) {
+        const index = cursor++
+        slots[index] ??= { value: { current: initial } }
+        return slots[index]!.value as { current: T }
+      },
+      useMemo<T>(fn: () => T, deps: readonly unknown[]): T {
+        const index = cursor++
+        if (!slots[index] || !same(slots[index]?.deps, deps)) slots[index] = { value: fn(), deps }
+        return slots[index]?.value as T
+      },
+      useCallback<T>(fn: T, deps: readonly unknown[]): T {
+        const index = cursor++
+        if (!slots[index] || !same(slots[index]?.deps, deps)) slots[index] = { value: fn, deps }
+        return slots[index]?.value as T
+      },
+      useEffect(fn: () => (() => void) | void, deps?: readonly unknown[]): void {
+        const index = cursor++
+        const previous = slots[index]
+        if (previous && same(previous.deps, deps)) return
+        slots[index] = { deps }
+        effects.push(() => {
+          previous?.cleanup?.()
+          slots[index]!.cleanup = fn() ?? undefined
+        })
+      },
+      useLayoutEffect(fn: () => (() => void) | void, deps?: readonly unknown[]): void {
+        const index = cursor++
+        const previous = slots[index]
+        if (previous && same(previous.deps, deps)) return
+        slots[index] = { deps }
+        effects.push(() => {
+          previous?.cleanup?.()
+          slots[index]!.cleanup = fn() ?? undefined
+        })
+      },
+      rerender() { dirty = true },
+      flush(render: () => unknown) {
+        let guard = 0
+        while (dirty) {
+          if (++guard > 20) throw new Error('render loop')
+          dirty = false
+          cursor = 0
+          effects = []
+          output = render()
+          for (const run of effects) run()
         }
-      }] as const
-    },
-    useRef<T>(initial: T) {
-      const index = cursor++
-      slots[index] ??= { value: { current: initial } }
-      return slots[index]!.value as { current: T }
-    },
-    useMemo: memo,
-    useCallback: <T,>(fn: T, deps: readonly unknown[]) => memo(() => fn, deps),
-    useEffect: effect,
-    useLayoutEffect: effect,
-    rerender() { dirty = true },
-    flush(render: () => unknown) {
-      let guard = 0
-      while (dirty) {
-        if (++guard > 20) throw new Error('render loop')
-        dirty = false
+        return output
+      },
+      reset() {
+        for (const slot of slots) slot.cleanup?.()
+        slots = []
         cursor = 0
+        dirty = true
         effects = []
-        output = render()
-        for (const run of effects) run()
+        output = undefined
+      },
+    }
+  }
+  const primary = makeRunner()
+  let active = primary
+  return {
+    useState: (<T,>(initial: T | (() => T)) => active.useState(initial)) as typeof primary.useState,
+    useRef: (<T,>(initial: T) => active.useRef(initial)) as typeof primary.useRef,
+    useMemo: (<T,>(fn: () => T, deps: readonly unknown[]) => active.useMemo(fn, deps)) as typeof primary.useMemo,
+    useCallback: (<T,>(fn: T, deps: readonly unknown[]) => active.useCallback(fn, deps)) as typeof primary.useCallback,
+    useEffect: (fn: () => (() => void) | void, deps?: readonly unknown[]) => active.useEffect(fn, deps),
+    useLayoutEffect: (fn: () => (() => void) | void, deps?: readonly unknown[]) => active.useLayoutEffect(fn, deps),
+    rerender: () => primary.rerender(),
+    flush: (render: () => unknown) => primary.flush(render),
+    reset: () => { active = primary; primary.reset() },
+    makeRunner,
+    withRunner<T>(runner: ReturnType<typeof makeRunner>, fn: () => T): T {
+      const prev = active
+      active = runner
+      try {
+        return fn()
+      } finally {
+        active = prev
       }
-      return output
-    },
-    reset() {
-      for (const slot of slots) slot.cleanup?.()
-      slots = []
-      cursor = 0
-      dirty = true
-      effects = []
-      output = undefined
     },
   }
 })
@@ -185,6 +231,7 @@ describe('BranchMenu trailing more button & Windows sandbox notice', () => {
 
   beforeEach(() => {
     storage.clear()
+    resetSandboxNoticeDismissedForTest()
     vi.stubGlobal('React', React)
     vi.stubGlobal('window', {
       innerWidth: 1280,
@@ -215,6 +262,7 @@ describe('BranchMenu trailing more button & Windows sandbox notice', () => {
 
   afterEach(() => {
     hooks.reset()
+    resetSandboxNoticeDismissedForTest()
     vi.unstubAllGlobals()
   })
 
@@ -243,6 +291,32 @@ describe('BranchMenu trailing more button & Windows sandbox notice', () => {
     const props = makeProps({ sandboxGitWriteRestricted: false })
     const tree = hooks.flush(() => BranchMenu(props))
     expect(findAll(tree, el => el.props['data-sandbox-notice'] === true)).toHaveLength(0)
+  })
+
+  it('syncs Windows sandbox notice dismissal immediately across mounted instances in the same window', () => {
+    const runnerB = hooks.makeRunner()
+    const propsA = makeProps({ sandboxGitWriteRestricted: true })
+    const propsB = makeProps({ repoPath: '/other-repo', sandboxGitWriteRestricted: true })
+
+    // Both instances initially show the sandbox notice
+    const treeA = hooks.flush(() => BranchMenu(propsA))
+    expect(findAll(treeA, el => el.props['data-sandbox-notice'] === true)).toHaveLength(1)
+    const treeB = hooks.withRunner(runnerB, () => runnerB.flush(() => BranchMenu(propsB)))
+    expect(findAll(treeB, el => el.props['data-sandbox-notice'] === true)).toHaveLength(1)
+
+    // Dismissing in instance A notifies instance B immediately
+    const noticeA = findAll(treeA, el => el.props['data-sandbox-notice'] === true)[0]!
+    const closeBtnA = findAll(noticeA, el => el.type === 'button')[0]!
+    ;(closeBtnA.props.onClick as () => void)()
+
+    const treeAAfter = hooks.flush(() => BranchMenu(propsA))
+    expect(findAll(treeAAfter, el => el.props['data-sandbox-notice'] === true)).toHaveLength(0)
+
+    // Instance B was marked dirty by the synchronous module listener and hides the notice on flush
+    const treeBAfter = hooks.withRunner(runnerB, () => runnerB.flush(() => BranchMenu(propsB)))
+    expect(findAll(treeBAfter, el => el.props['data-sandbox-notice'] === true)).toHaveLength(0)
+
+    runnerB.reset()
   })
 
   it('renders a sibling trailing more button per row and toggles the shared context menu', () => {

@@ -65,7 +65,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Button, IconBranchOutlineRegular, Toast,
+  Button, Checkbox, IconBranchOutlineRegular, Modal, Toast,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: merges SessionStandardProps / GlobalStandardProps (`sessionId`,
@@ -73,7 +73,7 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import { branchNameIssue, localBranchName } from '../normalize.ts'
 import type { BranchEntry, PushBody, RepoStatus, WorktreeEntry } from '../wire.ts'
-import { fetchStatus, requestCreateBranch, requestDeleteBranch, requestFetch, requestInspectWorktree, requestPush, requestRenameBranch, requestSwitch, requestUpdate, requestWorktree, requestWorktreeCutout } from './api.ts'
+import { fetchStatus, requestCreateBranch, requestDeleteBranch, requestFetch, requestInspectWorktree, requestMergeCleanupWorktree, requestPush, requestRenameBranch, requestRestoreBranch, requestSwitch, requestUpdate, requestWorktree, requestWorktreeCutout } from './api.ts'
 import { selectSessionDirectory } from './session-directory.ts'
 import { subscribeCheckedOutBranch } from './head-poll.ts'
 import { PushDialog } from './PushDialog.tsx'
@@ -84,7 +84,8 @@ import type { BranchChipInjected } from './slots.ts'
 import { cancelSyncJob, findSyncJob, recordPushFailure, runSyncJob, subscribeSyncJobs, takePushFailure, type PushFailure, type SyncJob } from './sync-job.ts'
 import { openCheckoutPr } from './action-bus.ts'
 import { explainGitOpFailure, type GitOpFailureKind } from './git-error.ts'
-import { emitToast, hasGlobalToastHost } from './toast-bus.ts'
+import { emitToast, hasGlobalToastHost, type ToastAction } from './toast-bus.ts'
+import { deleteBranchAfterRemoval } from './worktree-remove-flow.ts'
 import { explainUpdateFailure, updateErrorText, type UpdateFailureKind } from './update-error.ts'
 import { explainFetchFailure, type FetchFailureKind } from './fetch-error.ts'
 import { SyncProgress } from './SyncProgress.tsx'
@@ -124,6 +125,12 @@ export type BranchChipDockProps =
   PropsRuntime<'conversation.input.left'>
   & BranchChipInjected
   & PropsLocale<'git-worktree'>
+  & {
+    /** Optional DSH-only cleanup after `/merge-cleanup` has already removed the worktree on disk. */
+    readonly cleanupWorktreeDsh?: (path: string) => Promise<void>
+    /** Optional cache invalidation callback notified after a worktree is removed. */
+    readonly onWorktreeRemoved?: (path: string) => void
+  }
 
 /** Status fetch lifecycle: `null` facts until ready; failures park unloaded. */
 interface StatusState {
@@ -148,6 +155,34 @@ interface ConfirmState {
    * menu hands it over with the branch; the dialog's details and the
    * eventual removal both act on it, not on `branch`. */
   path?: string
+  /** True when safe `-d` returned `branch_not_merged` and the dialog escalated to `-D`. */
+  forceDelete?: boolean
+  /** Unmerged commit count returned with `branch_not_merged`. */
+  ahead?: number
+  /** Optional carry uncommitted changes flag for worktree creation dialogs. */
+  carryChanges?: boolean
+}
+
+/** Secondary confirmation modal opened after removing a worktree whose local branch is unmerged. */
+interface ForceBranchConfirmState {
+  repoRoot: string
+  branch: string
+  ahead?: number
+  busy: boolean
+  error: string | null
+}
+
+/** Confirmation modal state for fast-forward merge & cleanup of a linked worktree. */
+interface MergeCleanupState {
+  repoPath: string
+  repoRoot: string
+  targetBranch: string
+  path: string
+  branch: string
+  inspect: { dirty: number; ahead?: number } | null | undefined
+  inspectError: string | null
+  busy: boolean
+  error: string | null
 }
 
 /** The inspect half of one staged removal (kind `remove-worktree` only):
@@ -445,13 +480,16 @@ function ChipConfirm({
 }
 
 /** The tool-row entry registered into conversation.input.left. */
-export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktree, isSwitchSessionDirectory, armDeferredWorktree, describeWorktreeRemoval, removeWorktree, pruneWorktrees, openGraphByDefault, t }: BranchChipDockProps) {
+export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktree, isSwitchSessionDirectory, armDeferredWorktree, describeWorktreeRemoval, removeWorktree, cleanupWorktreeDsh, onWorktreeRemoved, pruneWorktrees, openGraphByDefault, t }: BranchChipDockProps) {
   const cwd = useSessions(state => selectSessionDirectory(state as never, sessionId))
   const session = useSession(s => s)
   const [repo, refresh] = useRepoStatus(cwd, sessionId)
   const syncJob = useSyncJob(cwd)
   const [menuOpen, setMenuOpen] = useState(false)
   const [confirm, setConfirm] = useState<ConfirmState | null>(null)
+  const [removeDeleteBranch, setRemoveDeleteBranch] = useState(false)
+  const [forceBranchConfirm, setForceBranchConfirm] = useState<ForceBranchConfirmState | null>(null)
+  const [mergeCleanup, setMergeCleanup] = useState<MergeCleanupState | null>(null)
   const [pushBranch, setPushBranch] = useState<string | null>(null)
   /** Set when the push window is coming back after a failed push. */
   const [pushResume, setPushResume] = useState<PushFailure | undefined>(undefined)
@@ -462,16 +500,16 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
   const [removalPath, setRemovalPath] = useState<string | null>(null)
   const [removalFacts, setRemovalFacts] = useState<RemovalFacts>(undefined)
   /** Local fallback queue when `shell.overlay` toast host is absent (e.g. legacy/minimal shells). */
-  const [toasts, setToasts] = useState<readonly { seq: number; text: string }[]>([])
+  const [toasts, setToasts] = useState<readonly { seq: number; text: string; tone?: 'success' }[]>([])
   const toastSeq = useRef(0)
-  const pushToast = useCallback((text: string) => {
+  const pushToast = useCallback((text: string, tone?: 'success', action?: ToastAction) => {
     if (hasGlobalToastHost()) {
-      emitToast(text)
+      emitToast(text, tone, action)
       return
     }
     toastSeq.current += 1
     const seq = toastSeq.current
-    setToasts(queue => [...queue, { seq, text }])
+    setToasts(queue => [...queue, { seq, text, ...(tone === undefined ? {} : { tone }) }])
   }, [])
   const chipRef = useRef<HTMLButtonElement | null>(null)
   const busyRef = useRef(false)
@@ -508,6 +546,9 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     // A moved session directory means a new repository context: any
     // half-open dialog belongs to the old one.
     setConfirm(null)
+    setRemoveDeleteBranch(false)
+    setForceBranchConfirm(null)
+    setMergeCleanup(null)
     setPushBranch(null)
     setPushResume(undefined)
     setMenuOpen(false)
@@ -657,16 +698,60 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     return undefined
   }, true, onSettled), [cwd, refresh, runGuarded])
 
-  /** Delete-branch flow: POST /branch-delete (the SAFE `-d`; git refuses
-   * unmerged commits and occupied branches with a 400 toast), then refetch
-   * the status — the refreshed rows drop the row, the menu stays. */
-  const doDeleteBranch = useCallback((name: string) => runGuarded(async () => {
-    if (cwd === undefined) return 'no session directory'
-    const result = await requestDeleteBranch(cwd, name)
-    if (!result.ok) return result.error
+  /** Restore a recently deleted local branch from its captured tip OID. */
+  const restoreDeletedBranch = useCallback(async (repoRoot: string, branch: string, oid: string): Promise<void> => {
+    const res = await requestRestoreBranch(repoRoot, branch, oid)
+    if (!res.ok) {
+      pushToast(t('restoreBranchFailed', { branch, message: res.error }))
+      return
+    }
     await refresh()
-    return undefined
-  }, true), [cwd, refresh, runGuarded])
+    noteBranchSync()
+    pushToast(t('restoreBranchDone', { branch }), 'success')
+  }, [noteBranchSync, pushToast, refresh, t])
+
+  /** Delete-branch flow: POST /branch-delete (safe `-d` first; escalates to
+   * explicit `-D` confirmation when `branch_not_merged` is returned). */
+  const doDeleteBranch = useCallback(async (name: string, force = false): Promise<void> => {
+    if (blocked()) return
+    if (cwd === undefined) {
+      showError('no session directory')
+      return
+    }
+    busyRef.current = true
+    setBusy(true)
+    const result = await requestDeleteBranch(cwd, name, force)
+    busyRef.current = false
+    setBusy(false)
+    if (!result.ok) {
+      if (!force && result.code === 'branch_not_merged') {
+        const ahead = typeof result.params?.ahead === 'number' ? result.params.ahead : undefined
+        setConfirm({
+          kind: 'delete',
+          branch: name,
+          forceDelete: true,
+          ...(ahead === undefined ? {} : { ahead }),
+        })
+        return
+      }
+      showError(result.error)
+      return
+    }
+    setConfirm(null)
+    await refresh()
+    noteBranchSync()
+    const repoRoot = repo.facts?.repoRoot ?? cwd
+    pushToast(
+      t('deleteBranchDone', { branch: name }),
+      'success',
+      result.oid === undefined
+        ? undefined
+        : {
+            label: t('undoAction'),
+            onClick: () => restoreDeletedBranch(repoRoot, name, result.oid!),
+          },
+    )
+  }, [blocked, cwd, noteBranchSync, pushToast, refresh, repo.facts?.repoRoot, restoreDeletedBranch, showError, t])
 
   /** Stage the worktree removal confirm from a RIGHT-CLICKED worktree row:
    * the dialog lands immediately and the inspect fills its fact lines in
@@ -678,6 +763,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
   const stageRemoveWorktree = useCallback((path: string, branch: string) => {
     setRemovalPath(path)
     setRemovalFacts(undefined)
+    setRemoveDeleteBranch(false)
     setConfirm({ kind: 'remove-worktree', branch, path })
     void requestInspectWorktree(path).then(
       (result) => {
@@ -690,18 +776,186 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
   }, [])
 
   /** Worktree removal flow: the shared full removal (git first, archives
-   * and unregistration after — the branch survives), then refetch the
-   * status so the refreshed rows drop the worktree row, the menu stays. */
-  const doRemoveWorktree = useCallback((path: string) => runGuarded(async () => {
+   * and unregistration after), optionally followed by local branch deletion
+   * (`-d` first, escalating to a force-delete modal when unmerged). */
+  const doRemoveWorktree = useCallback(async (path: string, branch: string, deleteBranch: boolean): Promise<void> => {
+    if (blocked()) return
     const dirty = removalPath === path ? removalFacts?.dirty ?? 0 : 0
+    busyRef.current = true
+    setBusy(true)
     try {
       await removeWorktree(path, dirty > 0)
     } catch (cause: unknown) {
-      return cause instanceof Error ? cause.message : String(cause)
+      busyRef.current = false
+      setBusy(false)
+      showError(cause instanceof Error ? cause.message : String(cause))
+      return
     }
+    onWorktreeRemoved?.(path)
+    setConfirm(null)
     await refresh()
-    return undefined
-  }, true), [refresh, removalFacts, removalPath, removeWorktree, runGuarded])
+    noteBranchSync()
+    if (deleteBranch && branch !== '') {
+      const repoRoot = repo.facts?.repoRoot ?? cwd
+      if (repoRoot === undefined) {
+        busyRef.current = false
+        setBusy(false)
+        pushToast(t('worktreeRemove.removedBranchKept', { branch }))
+        return
+      }
+      const outcome = await deleteBranchAfterRemoval(repoRoot, branch, false)
+      busyRef.current = false
+      setBusy(false)
+      if (outcome.kind === 'deleted') {
+        await refresh()
+        noteBranchSync()
+        pushToast(
+          t('worktreeRemove.removedWithBranch', { branch }),
+          'success',
+          outcome.oid === undefined
+            ? undefined
+            : {
+                label: t('undoAction'),
+                onClick: () => restoreDeletedBranch(repoRoot, branch, outcome.oid!),
+              },
+        )
+        return
+      }
+      if (outcome.kind === 'unmerged') {
+        setMenuOpen(false)
+        setForceBranchConfirm({
+          repoRoot,
+          branch,
+          ...(outcome.ahead === undefined ? {} : { ahead: outcome.ahead }),
+          busy: false,
+          error: null,
+        })
+        return
+      }
+      pushToast(t('worktreeRemove.removedBranchKept', { branch }))
+      showError(outcome.error)
+      return
+    }
+    busyRef.current = false
+    setBusy(false)
+  }, [blocked, cwd, noteBranchSync, onWorktreeRemoved, pushToast, refresh, removalFacts, removalPath, removeWorktree, repo.facts?.repoRoot, restoreDeletedBranch, showError, t])
+
+  const confirmForceDeleteAfterRemoval = useCallback(async (): Promise<void> => {
+    const state = forceBranchConfirm
+    if (state === null || state.busy) return
+    setForceBranchConfirm({ ...state, busy: true, error: null })
+    const outcome = await deleteBranchAfterRemoval(state.repoRoot, state.branch, true)
+    if (outcome.kind === 'deleted') {
+      setForceBranchConfirm(null)
+      await refresh()
+      noteBranchSync()
+      pushToast(
+        t('worktreeRemove.removedWithBranch', { branch: state.branch }),
+        'success',
+        outcome.oid === undefined
+          ? undefined
+          : {
+              label: t('undoAction'),
+              onClick: () => restoreDeletedBranch(state.repoRoot, state.branch, outcome.oid!),
+            },
+      )
+      return
+    }
+    setForceBranchConfirm({ ...state, busy: false, error: outcome.error })
+  }, [forceBranchConfirm, noteBranchSync, pushToast, refresh, restoreDeletedBranch, t])
+
+  const mergePathRef = useRef<string | null>(null)
+  mergePathRef.current = mergeCleanup?.path ?? null
+  const stageMergeCleanup = useCallback((path: string, branch: string): void => {
+    const repoPath = cwd ?? repo.facts?.repoRoot
+    const repoRoot = repo.facts?.repoRoot ?? repoPath
+    const targetBranch = repo.facts?.currentBranch
+    if (repoPath === undefined || repoRoot === undefined || targetBranch === undefined) return
+    setConfirm(null)
+    setMenuOpen(false)
+    setMergeCleanup({
+      repoPath,
+      repoRoot,
+      targetBranch,
+      path,
+      branch,
+      inspect: undefined,
+      inspectError: null,
+      busy: false,
+      error: null,
+    })
+    void requestInspectWorktree(path).then(
+      (result) => {
+        setMergeCleanup(cur => cur !== null && cur.path === path && mergePathRef.current === path
+          ? (result.ok
+              ? { ...cur, inspect: { dirty: result.dirty, ...(result.ahead === undefined ? {} : { ahead: result.ahead }) }, inspectError: null }
+              : { ...cur, inspect: null, inspectError: result.error })
+          : cur)
+      },
+      (cause: unknown) => {
+        setMergeCleanup(cur => cur !== null && cur.path === path && mergePathRef.current === path
+          ? { ...cur, inspect: null, inspectError: cause instanceof Error ? cause.message : String(cause) }
+          : cur)
+      },
+    )
+  }, [cwd, repo.facts?.currentBranch, repo.facts?.repoRoot])
+
+  const doMergeCleanup = useCallback(async (): Promise<void> => {
+    const state = mergeCleanup
+    if (state === null || state.busy || blocked()) return
+    busyRef.current = true
+    setBusy(true)
+    setMergeCleanup({ ...state, busy: true, error: null })
+    const res = await requestMergeCleanupWorktree(state.repoPath, state.path, state.branch)
+    if (!res.ok) {
+      busyRef.current = false
+      setBusy(false)
+      let message = res.error
+      if (res.code === 'worktree_dirty') {
+        const dirtyCount = typeof res.params?.dirty === 'number' ? res.params.dirty : (state.inspect?.dirty ?? 1)
+        message = t('mergeCleanup.dirtyBlocked', { n: dirtyCount })
+      } else if (res.code === 'not_fast_forward') {
+        message = t('mergeCleanup.notFastForward', { branch: state.branch })
+      } else if (res.code === 'main_dirty') {
+        message = t('mergeCleanup.mainDirty')
+      }
+      setMergeCleanup(cur => cur !== null && cur.path === state.path ? { ...cur, busy: false, error: message } : cur)
+      return
+    }
+    try {
+      if (cleanupWorktreeDsh !== undefined) {
+        await cleanupWorktreeDsh(state.path)
+      } else {
+        await removeWorktree(state.path, false)
+      }
+    } catch (cause: unknown) {
+      console.warn('worktree DSH cleanup after merge-cleanup failed:', cause)
+    }
+    onWorktreeRemoved?.(state.path)
+    busyRef.current = false
+    setBusy(false)
+    setMergeCleanup(null)
+    await refresh()
+    noteBranchSync()
+    if (res.branchWarning !== undefined) {
+      pushToast(t('mergeCleanup.doneBranchKept', {
+        branch: res.branch,
+        target: res.targetBranch,
+        warning: res.branchWarning,
+      }))
+      return
+    }
+    pushToast(
+      t('mergeCleanup.done', { branch: res.branch, target: res.targetBranch }),
+      'success',
+      res.branchOid === undefined
+        ? undefined
+        : {
+            label: t('undoAction'),
+            onClick: () => restoreDeletedBranch(state.repoRoot, res.branch, res.branchOid!),
+          },
+    )
+  }, [blocked, cleanupWorktreeDsh, mergeCleanup, noteBranchSync, onWorktreeRemoved, pushToast, refresh, removeWorktree, restoreDeletedBranch, t])
 
   /** Remote-sync flow: POST /fetch (fetch every remote + prune), then
    * refetch the status. Deliberately NOT runGuarded: its success closes the
@@ -837,7 +1091,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
    * worktrees are armed lazily until the first user message arrives while
    * existing worktrees still switch immediately; in standalone-workspace mode,
    * POST /worktree runs immediately and opens the workspace. */
-  const doWorktree = useCallback((branch: string, cutout: boolean, name?: string) => runGuarded(async () => {
+  const doWorktree = useCallback((branch: string, cutout: boolean, name?: string, carryChanges = false) => runGuarded(async () => {
     if (cwd === undefined) return 'no session directory'
     const customName = name?.trim()
     if (isSwitchSessionDirectory?.() === true && armDeferredWorktree !== undefined) {
@@ -862,6 +1116,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
           cutout,
           ...(customName !== undefined && customName !== '' ? { name: customName } : {}),
           ...(cutout && (customName === undefined || customName === '') ? { random: true } : {}),
+          ...(carryChanges ? { carryChanges: true } : {}),
         }, adoptOptions())
         return undefined
       } catch (cause) {
@@ -870,9 +1125,9 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     }
     const result = cutout
       ? (customName !== undefined && customName !== ''
-          ? await requestWorktreeCutout(cwd, branch, customName)
-          : await requestWorktreeCutout(cwd, branch, undefined, { random: true }))
-      : await requestWorktree(cwd, branch)
+          ? await requestWorktreeCutout(cwd, branch, customName, carryChanges ? { carryChanges: true } : undefined)
+          : await requestWorktreeCutout(cwd, branch, undefined, { random: true, ...(carryChanges ? { carryChanges: true } : {}) }))
+      : await requestWorktree(cwd, branch, carryChanges ? { carryChanges: true } : undefined)
     if (!result.ok) return result.error
     try {
       await adoptWorktree(result.path, adoptOptions())
@@ -887,6 +1142,12 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     }
     if (result.copyWarning !== undefined) {
       pushToast(t('copyWarning', { message: result.copyWarning }))
+    }
+    if (result.carryWarning !== undefined) {
+      pushToast(t('carryWarning', { message: result.carryWarning }))
+    }
+    if (result.postCreateCommandWarning !== undefined) {
+      pushToast(t('postCreateCommandWarning', { message: result.postCreateCommandWarning }))
     }
     void pruneWorktrees?.(result.path).then((report) => {
       if (report === undefined) return
@@ -1005,6 +1266,37 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     </>
   ) : undefined
 
+  const showCarryChangesOption = confirm !== null
+    && (confirm.kind === 'worktree-cutout' || (confirm.kind === 'worktree' && existingWorktree === undefined))
+  const confirmFooterOption = confirm?.kind === 'remove-worktree' && confirm.branch !== ''
+    ? (
+        <div className={css.popCheckboxRow}>
+          <Checkbox
+            checked={removeDeleteBranch}
+            onChange={setRemoveDeleteBranch}
+            disabled={busy}
+            label={t('worktreeRemove.deleteBranch', { branch: confirm.branch })}
+          />
+        </div>
+      )
+    : showCarryChangesOption
+      ? (
+          <div className={css.popCheckboxRow}>
+            <Checkbox
+              checked={confirm.carryChanges === true}
+              onChange={(checked) => {
+                setConfirm(current => current !== null && (current.kind === 'worktree' || current.kind === 'worktree-cutout')
+                  ? { ...current, carryChanges: checked }
+                  : current)
+              }}
+              disabled={busy}
+              title={t('carryChangesHint')}
+              label={t('carryChangesLabel')}
+            />
+          </div>
+        )
+      : undefined
+
   /** One confirm bundle shared by the menu flyout and the standalone
    * dialog (whichever is showing). Switches stage NO dialog — 签出 runs
    * directly (keep-open); what remains is the destructive delete and the
@@ -1018,9 +1310,13 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     // the action the input cannot express. The delete/worktree asks name
     // their consequence instead.
     ask: confirm.kind === 'worktree-cutout'
-      ? t('cutoutFlyAsk', { branch: confirm.branch })
+      ? t('cutoutFlyAsk', { branch: /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(confirm.branch) ? confirm.branch.slice(0, 7) : confirm.branch })
       : confirm.kind === 'delete'
-        ? t('deleteBranchAsk', { branch: confirm.branch })
+        ? (confirm.forceDelete === true
+            ? (confirm.ahead !== undefined
+                ? t('deleteBranchForceAsk', { branch: confirm.branch, n: confirm.ahead })
+                : t('deleteBranchForceAskUnknown', { branch: confirm.branch }))
+            : t('deleteBranchAsk', { branch: confirm.branch }))
         : confirm.kind === 'remove-worktree'
           ? t('worktreeRemove.desc')
           : confirm.remote === true
@@ -1029,16 +1325,28 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     ...confirm.kind === 'remove-worktree'
       ? {
           targetBranch: confirm.branch,
-          targetBadge: t('worktreeRemove.branchKeptBadge'),
+          targetBadge: t(removeDeleteBranch ? 'worktreeRemove.branchDeletedBadge' : 'worktreeRemove.branchKeptBadge'),
+          targetBadgeTone: (removeDeleteBranch ? 'warning' : 'neutral') as 'warning' | 'neutral',
           ...(confirm.path === undefined ? {} : { targetPath: confirm.path }),
           details: removalDetails,
         }
       : {
-          targetBranch: confirm.remote === true ? confirm.branch : confirm.kind === 'worktree' ? confirmLocalName : confirm.branch,
+          targetBranch: confirm.remote === true
+            ? confirm.branch
+            : confirm.kind === 'worktree'
+              ? confirmLocalName
+              : /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(confirm.branch)
+                ? confirm.branch.slice(0, 7)
+                : confirm.branch,
         },
+    ...(confirmFooterOption === undefined ? {} : { footerOption: confirmFooterOption }),
     confirmLabel: busy
       ? (confirm.kind === 'delete' ? t('deleteBranchBusy') : confirm.kind === 'remove-worktree' ? t('worktreeRemove.busy') : t('worktreeBusy'))
-      : t(confirm.kind === 'remove-worktree' ? 'worktreeRemove.menu' : 'actionConfirm'),
+      : confirm.kind === 'remove-worktree'
+        ? t('worktreeRemove.menu')
+        : confirm.kind === 'delete' && confirm.forceDelete === true
+          ? t('deleteBranchForceConfirm')
+          : t('actionConfirm'),
     cancelLabel: t('actionCancel'),
     ...(confirm.kind === 'delete' || confirm.kind === 'remove-worktree' ? { danger: true } : {}),
     busy,
@@ -1055,13 +1363,13 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
       : {}),
     onConfirm: () => {
       if (confirm.kind === 'delete') {
-        void doDeleteBranch(confirm.branch)
+        void doDeleteBranch(confirm.branch, confirm.forceDelete === true)
       } else if (confirm.kind === 'remove-worktree') {
-        if (confirm.path !== undefined) void doRemoveWorktree(confirm.path)
+        if (confirm.path !== undefined) void doRemoveWorktree(confirm.path, confirm.branch, removeDeleteBranch)
       } else if (confirm.kind === 'worktree-cutout' && !cutoutValid) {
         return
       } else {
-        void doWorktree(confirm.branch, confirm.kind === 'worktree-cutout', confirm.draft)
+        void doWorktree(confirm.branch, confirm.kind === 'worktree-cutout', confirm.draft, confirm.carryChanges === true)
       }
     },
     onCancel: () => { if (!busy) setConfirm(null) },
@@ -1128,6 +1436,8 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
           setConfirm({ kind: 'worktree-cutout', branch: base, remote: row?.kind === 'remote' })
         }}
         onRemoveWorktree={stageRemoveWorktree}
+        inWorktree={inLinkedWorktree}
+        onMergeCleanup={stageMergeCleanup}
         // The running-session withhold reads the live snapshot at render
         // time (the injected face is synchronous) — a session that starts
         // while the menu is open disarms the verb without reopening.
@@ -1194,7 +1504,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
         />
       )}
       {pushBranch !== null && cwd !== undefined && <PushDialog key={`${cwd}:${pushBranch}`} repoPath={cwd} repoName={facts.repoName}
-        branch={pushBranch} busy={busy} t={t}
+        branch={pushBranch} busy={busy || syncJob !== undefined} t={t}
         {...(pushBranchInfo === undefined ? {} : { branchInfo: pushBranchInfo })}
         {...(pushResume === undefined ? {} : { resume: pushResume })}
         onClose={() => {
@@ -1206,10 +1516,134 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
       {syncJob !== undefined && (
         <SyncProgress job={syncJob} branch={facts.currentBranch} t={t} onCancel={() => { cancelSyncJob(syncJob.cwd) }} />
       )}
+      {forceBranchConfirm !== null && (
+        <Modal
+          open
+          tone="warning"
+          closeLabel={t('close')}
+          title={t('worktreeRemove.forceBranchTitle')}
+          description={forceBranchConfirm.ahead !== undefined
+            ? t('worktreeRemove.forceBranchAhead', { branch: forceBranchConfirm.branch, n: forceBranchConfirm.ahead })
+            : t('worktreeRemove.forceBranchDesc', { branch: forceBranchConfirm.branch })}
+          onClose={() => {
+            if (forceBranchConfirm.busy) return
+            const branch = forceBranchConfirm.branch
+            setForceBranchConfirm(null)
+            pushToast(t('worktreeRemove.removedBranchKept', { branch }))
+          }}
+          footer={(
+            <>
+              <Button
+                variant="outline"
+                disabled={forceBranchConfirm.busy}
+                onClick={() => {
+                  const branch = forceBranchConfirm.branch
+                  setForceBranchConfirm(null)
+                  pushToast(t('worktreeRemove.removedBranchKept', { branch }))
+                }}
+              >
+                {t('worktreeRemove.keepBranchBtn')}
+              </Button>
+              <Button
+                variant="outline"
+                className={css.mergeDangerButton}
+                disabled={forceBranchConfirm.busy}
+                onClick={() => { void confirmForceDeleteAfterRemoval() }}
+              >
+                {forceBranchConfirm.busy ? t('deleteBranchBusy') : t('worktreeRemove.forceDeleteBtn')}
+              </Button>
+            </>
+          )}
+        >
+          {forceBranchConfirm.error !== null && (
+            <div className={css.popDetailBanner} role="alert">{forceBranchConfirm.error}</div>
+          )}
+        </Modal>
+      )}
+      {mergeCleanup !== null && (() => {
+        const running = describeWorktreeRemoval(mergeCleanup.path).running
+        const inspecting = mergeCleanup.inspect === undefined && mergeCleanup.inspectError === null
+        const dirty = mergeCleanup.inspect?.dirty ?? 0
+        const blockedByDirty = mergeCleanup.inspect != null && dirty > 0
+        const disabledConfirm = mergeCleanup.busy || running || inspecting || blockedByDirty || mergeCleanup.inspectError !== null
+        return (
+          <Modal
+            open
+            closeLabel={t('close')}
+            title={t('mergeCleanup.title')}
+            description={t('mergeCleanup.desc', { branch: mergeCleanup.branch, target: mergeCleanup.targetBranch })}
+            onClose={() => {
+              if (mergeCleanup.busy) return
+              setMergeCleanup(null)
+            }}
+            footer={(
+              <>
+                <Button
+                  variant="outline"
+                  disabled={mergeCleanup.busy}
+                  onClick={() => { setMergeCleanup(null) }}
+                >
+                  {t('cancel')}
+                </Button>
+                <Button
+                  variant="primary"
+                  disabled={disabledConfirm}
+                  onClick={() => { void doMergeCleanup() }}
+                >
+                  {mergeCleanup.busy ? t('mergeCleanup.busy') : t('mergeCleanup.confirm')}
+                </Button>
+              </>
+            )}
+          >
+            <div className={css.mergeModalBody}>
+              <div className={css.mergeTargetCard}>
+                <div className={css.mergeArrowRow}>
+                  <IconBranchOutlineRegular size={14} />
+                  <span>{mergeCleanup.branch}</span>
+                  <span className={css.mergeArrowSep} aria-hidden="true">→</span>
+                  <span>{mergeCleanup.targetBranch}</span>
+                </div>
+                <div className={css.popTargetPath} title={mergeCleanup.path}>{mergeCleanup.path}</div>
+              </div>
+              {running && (
+                <div className={css.popDetailBanner} role="alert">
+                  <span className={css.popDotWarn} aria-hidden="true" />
+                  <span>{t('manager.running')}</span>
+                </div>
+              )}
+              {inspecting && (
+                <p className={css.popDetail} role="status">
+                  <span className={css.popDotNeutral} aria-hidden="true" />
+                  <span>{t('worktreeRemove.inspecting')}</span>
+                </p>
+              )}
+              {blockedByDirty && (
+                <div className={css.popDetailBanner} role="alert">
+                  <span className={css.popDotWarn} aria-hidden="true" />
+                  <span>{t('mergeCleanup.dirtyBlocked', { n: dirty })}</span>
+                </div>
+              )}
+              {!inspecting && !blockedByDirty && mergeCleanup.inspect != null && (
+                <p className={css.popDetail}>
+                  <span className={css.popDotSafe} aria-hidden="true" />
+                  <span>{t('worktreeRemove.clean')}</span>
+                </p>
+              )}
+              {mergeCleanup.inspectError !== null && (
+                <div className={css.popDetailBanner} role="alert">{mergeCleanup.inspectError}</div>
+              )}
+              {mergeCleanup.error !== null && (
+                <div className={css.popDetailBanner} role="alert">{mergeCleanup.error}</div>
+              )}
+            </div>
+          </Modal>
+        )
+      })()}
       {toasts[0] !== undefined && (
         <Toast
           key={toasts[0].seq}
           text={toasts[0].text}
+          {...(toasts[0].tone === undefined ? {} : { tone: toasts[0].tone })}
           onDone={() => { setToasts(queue => queue.slice(1)) }}
         />
       )}

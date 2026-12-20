@@ -10,6 +10,9 @@ Status: implemented
 
 ## Decision
 
+> [!NOTE]
+> 本决策中“暂不支持 post-create 命令执行”的 MVP 限制已于 2026-12-20 由 [DR: 新建工作树支持只读带入未提交改动与全局 postCreateCommand 钩子](2026-12-20-worktree-carry-changes-and-post-create-command.md) 扩展补充（仅允许用户全局设置声明，绝不执行仓库内脚本）。
+
 在 `/worktree` 路由创建新工作树成功且实际发生创建（`created: true`，包括普通建树与 cutout 切出）后，自动将指定文件从主工作树（`repoRoot`）复制到新工作树目录。复用已有 worktree（`created: false`）时不触发复制。
 
 - **文件列表来源（二选一，优先级降级）**：
