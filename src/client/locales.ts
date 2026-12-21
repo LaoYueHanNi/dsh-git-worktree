@@ -427,6 +427,80 @@ export type GitWorktreeKey =
   | 'pushApply'
   | 'prModal.providerGitea'
   | 'prModal.providerGitee'
+  | 'updateDoneMerge'
+  | 'updateDoneRebase'
+  | 'updateDoneResetHard'
+  | 'updateAbortDone'
+  | 'updateAgentPrefilled'
+  | 'updateAgentInserted'
+  | 'updateAgentCopied'
+  | 'updateModal.titleDiverged'
+  | 'updateModal.titleDirty'
+  | 'updateModal.titleConflict'
+  | 'updateModal.titleStashConflict'
+  | 'updateModal.opMerge'
+  | 'updateModal.opRebase'
+  | 'updateModal.badgeDirty'
+  | 'updateModal.badgeMerging'
+  | 'updateModal.badgeRebasing'
+  | 'updateModal.badgeStashConflict'
+  | 'updateModal.strategyGroupAria'
+  | 'updateModal.divergedLead'
+  | 'updateModal.dirtyLead'
+  | 'updateModal.optionRebase'
+  | 'updateModal.optionRebaseDesc'
+  | 'updateModal.optionRebaseDescCount'
+  | 'updateModal.optionMerge'
+  | 'updateModal.optionMergeDesc'
+  | 'updateModal.optionAgent'
+  | 'updateModal.optionAgentBadge'
+  | 'updateModal.optionAgentDesc'
+  | 'updateModal.optionDirtyAutostash'
+  | 'updateModal.optionDirtyAutostashDesc'
+  | 'updateModal.optionDirtyAgentDesc'
+  | 'updateModal.autostashLabel'
+  | 'updateModal.autostashDirtyHint'
+  | 'updateModal.autostashCleanHint'
+  | 'updateModal.dangerToggle'
+  | 'updateModal.resetLossBoth'
+  | 'updateModal.resetLossAhead'
+  | 'updateModal.resetLossDirty'
+  | 'updateModal.resetLossGeneric'
+  | 'updateModal.resetWarn'
+  | 'updateModal.resetAck'
+  | 'updateModal.resetConfirm'
+  | 'updateModal.submitRebase'
+  | 'updateModal.submitMerge'
+  | 'updateModal.submitAgent'
+  | 'updateModal.submitDirtyAutostash'
+  | 'updateModal.busy'
+  | 'updateModal.conflictKeptTitle'
+  | 'updateModal.inProgressTitle'
+  | 'updateModal.conflictKeptDesc'
+  | 'updateModal.stashConflictTitle'
+  | 'updateModal.stashConflictDesc'
+  | 'updateModal.conflictFilesCount'
+  | 'updateModal.previewPrompt'
+  | 'updateModal.abortBtn'
+  | 'updateModal.laterBtn'
+  | 'updateModal.handoffConflictBtn'
+  | 'updatePrompt.conflictIntro'
+  | 'updatePrompt.stashConflictIntro'
+  | 'updatePrompt.dirtyIntro'
+  | 'updatePrompt.divergedIntro'
+  | 'updatePrompt.cwdLine'
+  | 'updatePrompt.branchLine'
+  | 'updatePrompt.branchBehindLine'
+  | 'updatePrompt.stateConflictLine'
+  | 'updatePrompt.conflictFilesHeader'
+  | 'updatePrompt.dirtyCountLine'
+  | 'updatePrompt.divergedState'
+  | 'updatePrompt.divergedStateDirty'
+  | 'updatePrompt.conflictAsk'
+  | 'updatePrompt.stashConflictAsk'
+  | 'updatePrompt.dirtyAsk'
+  | 'updatePrompt.divergedAsk'
+  | 'updatePrompt.divergedAskDirty'
 
 /** English dictionary — complete by construction. */
 export const en: Record<GitWorktreeKey, string> = {
@@ -851,6 +925,80 @@ export const en: Record<GitWorktreeKey, string> = {
   pushApply: 'Apply',
   'prModal.providerGitea': 'Gitea / Forgejo',
   'prModal.providerGitee': 'Gitee',
+  updateDoneMerge: 'Merged upstream into {branch}',
+  updateDoneRebase: 'Rebased {branch} onto its upstream',
+  updateDoneResetHard: 'Reset {branch} to match its upstream',
+  updateAbortDone: 'Aborted {op} and restored pre-sync state',
+  updateAgentPrefilled: 'Opened a new session in this workspace with the prompt prefilled',
+  updateAgentInserted: 'Inserted the sync prompt into the chat input',
+  updateAgentCopied: 'Copied the sync prompt to clipboard',
+  'updateModal.titleDiverged': 'Cannot fast-forward · {repo}',
+  'updateModal.titleDirty': 'Uncommitted changes block update · {repo}',
+  'updateModal.titleConflict': '{op} has conflicts · {repo}',
+  'updateModal.titleStashConflict': 'Autostash reapply has conflicts · {repo}',
+  'updateModal.opMerge': 'Merge',
+  'updateModal.opRebase': 'Rebase',
+  'updateModal.badgeDirty': '{n} uncommitted',
+  'updateModal.badgeMerging': 'MERGING',
+  'updateModal.badgeRebasing': 'REBASING',
+  'updateModal.badgeStashConflict': 'STASH CONFLICT',
+  'updateModal.strategyGroupAria': 'Branch sync strategy',
+  'updateModal.divergedLead': 'Remotes have been fetched. Local and upstream commits have diverged—choose how to sync:',
+  'updateModal.dirtyLead': 'No local commits diverge from {upstream}, but {n} uncommitted change(s) would be overwritten:',
+  'updateModal.optionRebase': 'Rebase onto upstream (remote as base)',
+  'updateModal.optionRebaseDesc': 'Replay local commits on top of {upstream} to keep a linear history.',
+  'updateModal.optionRebaseDescCount': 'Replay {n} local commit(s) on top of {upstream} to keep a linear history.',
+  'updateModal.optionMerge': 'Merge upstream',
+  'updateModal.optionMergeDesc': 'Merge {upstream} into this branch with a merge commit, without rewriting local history.',
+  'updateModal.optionAgent': 'Hand off to Agent',
+  'updateModal.optionAgentBadge': 'Prefill new session',
+  'updateModal.optionAgentDesc': 'Skip direct Git writes and open a new session in this workspace with a prefilled prompt for you to review and send.',
+  'updateModal.optionDirtyAutostash': 'Autostash and fast-forward',
+  'updateModal.optionDirtyAutostashDesc': 'Temporarily stash local changes, fast-forward to upstream, and reapply them automatically.',
+  'updateModal.optionDirtyAgentDesc': 'Open a new session in this workspace with a prefilled prompt so the Agent can decide whether to commit or stash before syncing.',
+  'updateModal.autostashLabel': 'Automatically stash uncommitted changes (--autostash)',
+  'updateModal.autostashDirtyHint': '{n} uncommitted change(s) detected: stash before syncing and reapply automatically afterward.',
+  'updateModal.autostashCleanHint': 'Stash tracked working-tree changes before syncing and reapply them afterward (no-op when clean).',
+  'updateModal.dangerToggle': 'Danger zone: force-reset to match remote',
+  'updateModal.resetLossBoth': '{ahead} unpushed local commit(s) and {dirty} uncommitted change(s)',
+  'updateModal.resetLossAhead': '{ahead} unpushed local commit(s)',
+  'updateModal.resetLossDirty': '{dirty} uncommitted change(s)',
+  'updateModal.resetLossGeneric': 'local changes diverging from upstream',
+  'updateModal.resetWarn': 'Running git reset --hard {upstream} will permanently discard {loss}. This cannot be undone easily.',
+  'updateModal.resetAck': 'I understand and want to discard local changes',
+  'updateModal.resetConfirm': 'Force reset to remote',
+  'updateModal.submitRebase': 'Rebase onto upstream',
+  'updateModal.submitMerge': 'Merge upstream',
+  'updateModal.submitAgent': 'Prefill in new session',
+  'updateModal.submitDirtyAutostash': 'Stash & fast-forward',
+  'updateModal.busy': 'Running…',
+  'updateModal.conflictKeptTitle': 'Conflict state preserved for resolution',
+  'updateModal.inProgressTitle': 'An unfinished {op} is already in progress',
+  'updateModal.conflictKeptDesc': 'Hand off to an Agent in a new session of this workspace to resolve conflicts, or abort this {op} to restore the previous state.',
+  'updateModal.stashConflictTitle': 'Branch updated, but reapplying stashed changes conflicted',
+  'updateModal.stashConflictDesc': 'Your branch has already moved to upstream and your stash entry is still preserved. Hand off to an Agent in a new session to resolve the conflicts safely.',
+  'updateModal.conflictFilesCount': 'Conflicted files ({n})',
+  'updateModal.previewPrompt': 'Preview prompt for new session',
+  'updateModal.abortBtn': 'Abort {op} & restore',
+  'updateModal.laterBtn': 'Handle later',
+  'updateModal.handoffConflictBtn': 'Hand off conflicts to Agent',
+  'updatePrompt.conflictIntro': 'Please help resolve the Git {op} conflicts from syncing this branch:',
+  'updatePrompt.stashConflictIntro': 'Please help resolve the working-tree conflicts caused by reapplying --autostash after updating this branch:',
+  'updatePrompt.dirtyIntro': 'Please help sync this branch with its remote upstream (uncommitted changes blocked fast-forward):',
+  'updatePrompt.divergedIntro': 'Please help sync this diverged branch with its remote upstream:',
+  'updatePrompt.cwdLine': '- Working directory: {cwd}',
+  'updatePrompt.branchLine': '- Branch: {branch} (upstream: {upstream})',
+  'updatePrompt.branchBehindLine': '- Branch: {branch} (upstream: {upstream}, behind by {behind} commit(s))',
+  'updatePrompt.stateConflictLine': '- Git state: {state} in progress with conflict markers preserved',
+  'updatePrompt.conflictFilesHeader': '- Conflicted files ({n}):',
+  'updatePrompt.dirtyCountLine': '- Working tree: {dirty} uncommitted change(s)',
+  'updatePrompt.divergedState': '- Divergence: ahead by {ahead} commit(s), behind by {behind} commit(s)',
+  'updatePrompt.divergedStateDirty': '- Divergence: ahead by {ahead} commit(s), behind by {behind} commit(s), plus {dirty} uncommitted change(s)',
+  'updatePrompt.conflictAsk': 'Please inspect `git status` and each conflicted diff, resolve all conflicts while preserving necessary local changes and incoming upstream updates, run relevant checks, and finish with `{cmd}`. Ask me first if any semantic trade-off is unclear.',
+  'updatePrompt.stashConflictAsk': 'Please inspect `git status`, `git diff`, and `git stash list`, resolve the working-tree conflicts without losing intended changes, and clean up the stash entry once verified.',
+  'updatePrompt.dirtyAsk': 'Please inspect `git status` and `git diff`, decide whether to stash or commit these local changes first, sync the branch to {upstream}, and restore any stashed changes cleanly. Ask me first if anything is ambiguous.',
+  'updatePrompt.divergedAsk': 'Please inspect both sides (`git log --oneline --left-right --graph HEAD...{upstream}`), recommend merge or rebase, complete the sync safely, and resolve any conflicts that arise.',
+  'updatePrompt.divergedAskDirty': 'Please inspect both sides (`git log --oneline --left-right --graph HEAD...{upstream}`) and the uncommitted working-tree changes, recommend merge or rebase, complete the sync safely, and resolve any conflicts that arise.',
 }
 
 /** 中文词典。 */
@@ -1276,4 +1424,78 @@ export const zh: Record<GitWorktreeKey, string> = {
   pushApply: '应用',
   'prModal.providerGitea': 'Gitea / Forgejo',
   'prModal.providerGitee': 'Gitee',
+  updateDoneMerge: '已合并上游并更新 {branch}',
+  updateDoneRebase: '已将 {branch} 变基到远程最新',
+  updateDoneResetHard: '已将 {branch} 重置为与远程一致',
+  updateAbortDone: '已中止{op}并恢复同步前状态',
+  updateAgentPrefilled: '已在本工作区新会话中预填提示词',
+  updateAgentInserted: '已将同步提示词插入对话输入框',
+  updateAgentCopied: '已将同步提示词复制到剪贴板',
+  'updateModal.titleDiverged': '无法快进更新 · {repo}',
+  'updateModal.titleDirty': '未提交改动阻挡更新 · {repo}',
+  'updateModal.titleConflict': '{op}存在冲突 · {repo}',
+  'updateModal.titleStashConflict': '恢复暂存改动存在冲突 · {repo}',
+  'updateModal.opMerge': '合并',
+  'updateModal.opRebase': '变基',
+  'updateModal.badgeDirty': '{n} 处未提交',
+  'updateModal.badgeMerging': 'MERGING · 冲突中',
+  'updateModal.badgeRebasing': 'REBASING · 冲突中',
+  'updateModal.badgeStashConflict': '暂存恢复冲突',
+  'updateModal.strategyGroupAria': '分支同步策略',
+  'updateModal.divergedLead': '远程已拉取完毕，本地与上游存在分叉，请选择同步方式：',
+  'updateModal.dirtyLead': '当前分支没有本地分叉提交，可直接快进到 {upstream}，但工作区 {n} 处未提交改动会被覆盖：',
+  'updateModal.optionRebase': '变基到上游（以远程为基线）',
+  'updateModal.optionRebaseDesc': '将本地提交重放到 {upstream} 之上，保持提交历史线性整洁。',
+  'updateModal.optionRebaseDescCount': '将本地 {n} 个提交重放到 {upstream} 之上，保持提交历史线性整洁。',
+  'updateModal.optionMerge': '合并上游',
+  'updateModal.optionMergeDesc': '合并 {upstream} 到当前分支，生成合并提交，不改写已有本地历史。',
+  'updateModal.optionAgent': '交给 Agent 处理',
+  'updateModal.optionAgentBadge': '新会话预填',
+  'updateModal.optionAgentDesc': '不直接执行 Git 写入，带完整分支与分叉信息打开本工作区新会话，预填提示词供你确认后发送。',
+  'updateModal.optionDirtyAutostash': '自动暂存改动并快进更新',
+  'updateModal.optionDirtyAutostashDesc': '先将未提交改动暂存，快进更新到远程最新后再自动恢复；若恢复冲突会保留现场交由你或 Agent 处理。',
+  'updateModal.optionDirtyAgentDesc': '打开本工作区新会话并预填提示词，让 Agent 先评估是否提交或暂存当前改动，再完成同步。',
+  'updateModal.autostashLabel': '自动暂存未提交改动（--autostash）',
+  'updateModal.autostashDirtyHint': '检测到 {n} 处未提交改动：勾选后同步前自动暂存，完成后自动恢复。',
+  'updateModal.autostashCleanHint': '同步前自动暂存工作区已跟踪修改，完成后自动恢复（当前工作区干净时无副作用）。',
+  'updateModal.dangerToggle': '危险操作：以远程为准强制重置',
+  'updateModal.resetLossBoth': '本地未推送的 {ahead} 个提交以及工作区 {dirty} 处未提交改动',
+  'updateModal.resetLossAhead': '本地未推送的 {ahead} 个提交',
+  'updateModal.resetLossDirty': '工作区 {dirty} 处未提交改动',
+  'updateModal.resetLossGeneric': '本地偏离远程的改动',
+  'updateModal.resetWarn': '执行 git reset --hard {upstream} 将永久丢弃{loss}，无法通过常规撤销找回。',
+  'updateModal.resetAck': '我确认放弃本地改动',
+  'updateModal.resetConfirm': '强制重置为远程',
+  'updateModal.submitRebase': '变基到上游',
+  'updateModal.submitMerge': '合并上游',
+  'updateModal.submitAgent': '在新会话预填提示词',
+  'updateModal.submitDirtyAutostash': '暂存并快进更新',
+  'updateModal.busy': '执行中…',
+  'updateModal.conflictKeptTitle': '已保留冲突现场，等待解决或中止',
+  'updateModal.inProgressTitle': '检测到未完成的{op}现场',
+  'updateModal.conflictKeptDesc': '可一键带上下文提示词跳转到本工作区新会话交由 Agent 解决冲突，或中止本次{op}以恢复操作前状态。',
+  'updateModal.stashConflictTitle': '分支已更新到远程最新，但恢复暂存改动时存在冲突',
+  'updateModal.stashConflictDesc': '暂存记录仍安全保留在 Git stash 中，建议一键交给本工作区新会话的 Agent 协助解决冲突。',
+  'updateModal.conflictFilesCount': '冲突文件（{n}）',
+  'updateModal.previewPrompt': '预览将预填到新会话的提示词',
+  'updateModal.abortBtn': '中止{op}并恢复',
+  'updateModal.laterBtn': '稍后处理',
+  'updateModal.handoffConflictBtn': '交给 Agent 解决冲突',
+  'updatePrompt.conflictIntro': '请协助解决当前分支同步产生的 Git {op}冲突：',
+  'updatePrompt.stashConflictIntro': '请协助解决分支更新后自动恢复暂存改动（--autostash）产生的冲突：',
+  'updatePrompt.dirtyIntro': '请协助完成当前分支的远程代码同步（工作区存在未提交改动阻挡快进）：',
+  'updatePrompt.divergedIntro': '请协助同步当前分支与远程上游的分叉提交：',
+  'updatePrompt.cwdLine': '- 工作目录：{cwd}',
+  'updatePrompt.branchLine': '- 当前分支：{branch}（上游：{upstream}）',
+  'updatePrompt.branchBehindLine': '- 当前分支：{branch}（上游：{upstream}，落后 {behind} 个提交）',
+  'updatePrompt.stateConflictLine': '- 当前状态：{state} 冲突已保留现场',
+  'updatePrompt.conflictFilesHeader': '- 冲突文件（{n} 个）：',
+  'updatePrompt.dirtyCountLine': '- 工作区状态：存在 {dirty} 处未提交改动',
+  'updatePrompt.divergedState': '- 分叉状态：本地领先 {ahead} 个提交，远程领先 {behind} 个提交',
+  'updatePrompt.divergedStateDirty': '- 分叉状态：本地领先 {ahead} 个提交，远程领先 {behind} 个提交；另有 {dirty} 处未提交改动',
+  'updatePrompt.conflictAsk': '请先检查 `git status` 与各冲突文件的 diff，在尽量保留本地有效改动并吸收远程更新的前提下解决所有冲突；解决后运行相关检查确认无破坏，再完成 `{cmd}`。如果存在语义取舍不明确的地方，先向我确认。',
+  'updatePrompt.stashConflictAsk': '请先检查 `git status`、`git diff` 和 `git stash list`，妥善解决工作区冲突且不要丢失本地有效改动；确认无误后再清理对应的 stash 记录。',
+  'updatePrompt.dirtyAsk': '请先查看 `git status` 和 `git diff`，评估这些未提交改动应暂存（stash）还是先整理提交，再将当前分支同步到 {upstream} 并妥善恢复改动。如有冲突或取舍不明确之处，先向我确认。',
+  'updatePrompt.divergedAsk': '请先查看双方提交历史（`git log --oneline --left-right --graph HEAD...{upstream}`），给出推荐的同步方式（merge 或 rebase）并在确认安全后完成同步；若遇冲突请一并协助解决。',
+  'updatePrompt.divergedAskDirty': '请先查看双方提交历史（`git log --oneline --left-right --graph HEAD...{upstream}`）及工作区未提交改动，给出推荐的同步方式（merge 或 rebase）并在确认安全后完成同步；若遇冲突请一并协助解决。',
 }

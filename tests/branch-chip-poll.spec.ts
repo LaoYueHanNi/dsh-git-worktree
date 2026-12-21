@@ -88,14 +88,15 @@ vi.mock('../src/client/api.ts', () => ({
   requestCreateBranch: vi.fn(), requestDeleteBranch: vi.fn(), requestFetch: vi.fn(),
   requestInspectWorktree: vi.fn(), requestMergeCleanupWorktree: vi.fn(),
   requestRenameBranch: vi.fn(), requestRestoreBranch: vi.fn(), requestSwitch: vi.fn(),
-  requestUpdate: vi.fn(), requestWorktree: vi.fn(), requestWorktreeCutout: vi.fn(),
+  requestUpdate: vi.fn(), requestUpdateAbort: vi.fn(), requestWorktree: vi.fn(), requestWorktreeCutout: vi.fn(),
   requestPush: vi.fn(), requestPushPlan: vi.fn(),
 }))
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
-  Button: 'button', Checkbox: 'input', IconBranchOutlineRegular: 'svg', MenuItemButton: 'button', Modal: 'modal', Toast: 'span',
+  Button: 'button', Checkbox: 'input', IconBranchOutlineRegular: 'svg', IconChevronRightOutlineRegular: 'svg', MenuItemButton: 'button', Modal: 'modal', Toast: 'span', writeClipboard: vi.fn(),
 }))
 vi.mock('../src/client/BranchMenu.tsx', () => ({ BranchMenu: 'div' }))
 vi.mock('../src/client/PushDialog.tsx', () => ({ PushDialog: 'push-dialog' }))
+vi.mock('../src/client/UpdateSyncModal.tsx', () => ({ UpdateSyncModal: 'update-sync-modal' }))
 vi.mock('../src/client/SyncProgress.tsx', () => ({ SyncProgress: 'sync-progress' }))
 
 const facts = (branch: string) => ({
@@ -320,8 +321,22 @@ describe('BranchChipDock poll recovery', () => {
 
       menu(await settle()).onUpdate()
       await hooks.flush(render)
+      call.finish({ ok: false, error: 'fatal: There is no tracking information for the current branch.' })
+      const noUp = await settle()
+      expect(toast(noUp)).toBe('updateFailNoUpstream')
+      dismiss(noUp)
+
+      menu(await settle()).onUpdate()
+      await hooks.flush(render)
       call.finish({ ok: false, error: 'fatal: Not possible to fast-forward, aborting.\nhint: Diverging branches can\'t be fast-forwarded' })
-      expect(toast(await settle())).toBe('updateFailDiverged')
+      const divergedView = await settle()
+      const recoveryModal = (divergedView as React.ReactElement<{ children: React.ReactElement[] }>).props.children.find(
+        child => child?.type === 'update-sync-modal',
+      )
+      expect(recoveryModal?.props).toMatchObject({
+        cwd: 'C:/repo',
+        details: expect.objectContaining({ kind: 'diverged', branch: 'master' }),
+      })
       // A failed run changed nothing worth re-reading.
       expect(vi.mocked(fetchStatus).mock.calls.length).toBe(statusCalls)
       expect(vi.mocked(requestUpdate)).toHaveBeenCalledWith('C:/repo', expect.objectContaining({ signal: expect.any(AbortSignal) }))

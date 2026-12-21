@@ -19,9 +19,9 @@ export const fetchHistory = (body: HistoryBody, signal: AbortSignal): Promise<Ca
 export const fetchAuthors = (body: AuthorsBody, signal: AbortSignal): Promise<Call<AuthorList>> => graphRead(ROUTE_AUTHORS, body, signal)
 export const fetchCommit = (repoPath: string, oid: string, signal: AbortSignal): Promise<Call<CommitDetail>> => graphRead(ROUTE_COMMIT, { repoPath, oid }, signal)
 import type {
-  ArmDeferredWorktreeBody, CreateBranchResult, CreateWorktreeResult, DeferredWorktreeActionBody, DeferredWorktreeSnapshot, DeleteBranchResult, EnsureDirectoryResult, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeResult, MergeCleanupResult, PathExistsResult, PrCheckoutBody, PrCheckoutResult, PrContextResult, PrResolveBody, PrResolveResult, PurgeDirectoryResult, RemoveWorktreeResult, RenameBranchResult, RepoStatus, RestoreBranchResult, RouteError, SetSessionDirectoryResult, SwitchResult, UpdateResult, WorktreesAllResult,
+  ArmDeferredWorktreeBody, CreateBranchResult, CreateWorktreeResult, DeferredWorktreeActionBody, DeferredWorktreeSnapshot, DeleteBranchResult, EnsureDirectoryResult, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeResult, MergeCleanupResult, PathExistsResult, PrCheckoutBody, PrCheckoutResult, PrContextResult, PrResolveBody, PrResolveResult, PurgeDirectoryResult, RemoveWorktreeResult, RenameBranchResult, RepoStatus, RestoreBranchResult, RouteError, SetSessionDirectoryResult, SwitchResult, UpdateAbortResult, UpdateBody, UpdateFailureDetails, UpdateInProgressOp, UpdateResult, WorktreesAllResult,
 } from '../wire.ts'
-import { ROUTE_BRANCH, ROUTE_BRANCH_DELETE, ROUTE_BRANCH_RENAME, ROUTE_BRANCH_RESTORE, ROUTE_DEFERRED, ROUTE_DEFERRED_ACTION, ROUTE_DEFERRED_ARM, ROUTE_DEFERRED_EVENTS, ROUTE_ENSURE_DIRECTORY, ROUTE_EXISTS, ROUTE_FETCH, ROUTE_GROUP, ROUTE_HEAD, ROUTE_INSPECT, ROUTE_MERGE_CLEANUP, ROUTE_PR_CHECKOUT, ROUTE_PR_CONTEXT, ROUTE_PR_RESOLVE, ROUTE_PURGE, ROUTE_REMOVE, ROUTE_SESSION_CWD, ROUTE_STATUS, ROUTE_SWITCH, ROUTE_UPDATE, ROUTE_WORKTREE, ROUTE_WORKTREES_ALL } from '../wire.ts'
+import { ROUTE_BRANCH, ROUTE_BRANCH_DELETE, ROUTE_BRANCH_RENAME, ROUTE_BRANCH_RESTORE, ROUTE_DEFERRED, ROUTE_DEFERRED_ACTION, ROUTE_DEFERRED_ARM, ROUTE_DEFERRED_EVENTS, ROUTE_ENSURE_DIRECTORY, ROUTE_EXISTS, ROUTE_FETCH, ROUTE_GROUP, ROUTE_HEAD, ROUTE_INSPECT, ROUTE_MERGE_CLEANUP, ROUTE_PR_CHECKOUT, ROUTE_PR_CONTEXT, ROUTE_PR_RESOLVE, ROUTE_PURGE, ROUTE_REMOVE, ROUTE_SESSION_CWD, ROUTE_STATUS, ROUTE_SWITCH, ROUTE_UPDATE, ROUTE_UPDATE_ABORT, ROUTE_WORKTREE, ROUTE_WORKTREES_ALL } from '../wire.ts'
 
 /** One route call outcome: the parsed body, or the error envelope text (+ optional structured code). */
 type Call<T> =
@@ -31,6 +31,7 @@ type Call<T> =
       error: string
       code?: string
       params?: Record<string, string | number>
+      update?: UpdateFailureDetails
     }
 
 /** POST one JSON body and parse the uniform envelope. */
@@ -69,6 +70,7 @@ async function readEnvelope<T>(response: Response): Promise<Call<T>> {
       error: error.error ?? `HTTP ${String(response.status)}`,
       ...(error.code === undefined ? {} : { code: error.code }),
       ...(error.params === undefined ? {} : { params: error.params }),
+      ...(error.update === undefined ? {} : { update: error.update }),
     }
   }
   return { ...(payload as T), ok: true }
@@ -140,6 +142,7 @@ async function postStream<T>(url: string, body: unknown, live: LiveCall = {}): P
         error: error?.error ?? `HTTP ${String(done.status)}`,
         ...(error?.code === undefined ? {} : { code: error.code }),
         ...(error?.params === undefined ? {} : { params: error.params }),
+        ...(error?.update === undefined ? {} : { update: error.update }),
       }
     }
     return { ...(done.body as T), ok: true }
@@ -341,13 +344,39 @@ export function requestFetch(repoPath: string, live?: LiveCall): Promise<Call<Fe
 }
 
 /**
- * Update the CURRENT checkout: fetch every remote, then fast-forward the
- * checked-out branch to its upstream.
+ * Update the CURRENT checkout: fetch every remote (unless `skipFetch`), then
+ * sync the checked-out branch to its upstream using the requested strategy.
  * @param repoPath - absolute directory whose checked-out branch is updated.
  * @param live - progress listener and cancellation signal.
+ * @param options - optional strategy (`merge`, `rebase`, `reset-hard`), `skipFetch`, and `autostash`.
  */
-export function requestUpdate(repoPath: string, live?: LiveCall): Promise<Call<UpdateResult>> {
-  return postStream<UpdateResult>(ROUTE_UPDATE, { repoPath }, live)
+export function requestUpdate(
+  repoPath: string,
+  live?: LiveCall,
+  options?: Omit<UpdateBody, 'repoPath'>,
+): Promise<Call<UpdateResult>> {
+  const body: UpdateBody = {
+    repoPath,
+    ...(options?.strategy === undefined ? {} : { strategy: options.strategy }),
+    ...(options?.skipFetch === true ? { skipFetch: true } : {}),
+    ...(options?.autostash === true ? { autostash: true } : {}),
+  }
+  return postStream<UpdateResult>(ROUTE_UPDATE, body, live)
+}
+
+/**
+ * Abort an in-progress merge or rebase in the queried checkout.
+ * @param repoPath - absolute directory holding the in-progress operation.
+ * @param operation - optional operation hint (`merge` or `rebase`).
+ */
+export function requestUpdateAbort(
+  repoPath: string,
+  operation?: UpdateInProgressOp,
+): Promise<Call<UpdateAbortResult>> {
+  return post<UpdateAbortResult>(ROUTE_UPDATE_ABORT, {
+    repoPath,
+    ...(operation === undefined ? {} : { operation }),
+  })
 }
 
 export function requestPushPlan(repoPath: string, branch: string): Promise<Call<PushPlan>> {

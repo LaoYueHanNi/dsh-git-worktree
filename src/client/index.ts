@@ -59,6 +59,7 @@ import { fetchDeferredWorktree, requestArmDeferredWorktree, requestDeferredWorkt
 import { en, zh, type GitWorktreeKey } from './locales.ts'
 import { WorktreeToastHost } from './ToastHost.tsx'
 import { emitToast } from './toast-bus.ts'
+import { sendReferenceToChat } from './composer-insert.ts'
 import { collectWorktreeOwnership, findReusableBlankSessionInWorktree, hasForgeManagedWorktree, resolveEffectiveSessionPath, selectSessionDirectory, type SessionListSnapshotLike, type SessionsDirectorySourceLike } from './session-directory.ts'
 import { createWorkspaceGitCache, type SnapshotObservable } from './workspace-git-cache.ts'
 import { pathKey, planPrune, runAutoPrune } from './worktree-prune.ts'
@@ -518,10 +519,110 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     uiWs.openSession(newSessionId)
   }
 
+  const openSessionWithPrompt = async (
+    targetPath: string,
+    prompt: string,
+    options?: { readonly repoRoot?: string | undefined },
+  ): Promise<'prefilled' | 'inserted' | 'copied' | 'failed'> => {
+    const workspacesSnapshot = ctx.workspaces.list.getSnapshot()
+    const targetKey = pathKey(targetPath)
+    const uiWs = ctx.uiWorkspace as typeof ctx.uiWorkspace & {
+      openSession?: (sessionId: SessionId) => void
+      startSession?: (
+        workspaceId?: WorkspaceId,
+        opts?: { readonly prompt?: string; readonly whenDraftExists?: 'replace' | 'append' | 'keep' },
+      ) => void
+    }
+    const sessionsApi = ctx.sessions as typeof ctx.sessions & {
+      create?: (opts?: { workspaceId?: WorkspaceId; cwd?: string; sessionId?: SessionId }) => Promise<SessionId>
+      binding?: (sessionId: SessionId) => unknown
+      refreshProjections?: (sessionId: SessionId) => Promise<void>
+    }
+    const prefillRetainedSession = async (sessionId: SessionId): Promise<'prefilled' | 'inserted' | 'copied' | 'failed'> => {
+      const binding = sessionsApi.binding?.(sessionId)
+      const conversation = (ctx as unknown as {
+        get?: (name: string) => {
+          input?: {
+            requestDraftInitialization?: (
+              target: unknown,
+              opts: { readonly prompt?: string; readonly whenDraftExists?: 'replace' | 'append' | 'keep' },
+            ) => 'applied' | 'preserved' | 'blocked'
+          }
+        } | undefined
+      }).get?.('conversation')
+      if (binding !== undefined && typeof conversation?.input?.requestDraftInitialization === 'function') {
+        const res = conversation.input.requestDraftInitialization(binding, { prompt, whenDraftExists: 'append' })
+        if (res === 'applied' || res === 'preserved') return 'prefilled'
+      }
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => resolve())
+        }))
+      }
+      return await sendReferenceToChat(prompt)
+    }
+
+    // Standalone Workspace matching the exact target directory (main checkout or
+    // non-shared worktree): use native uiWorkspace.startSession with draft init.
+    const existingWorkspace = workspacesSnapshot.items.find(item => pathKey(item.path) === targetKey)
+    if (existingWorkspace !== undefined && typeof uiWs.startSession === 'function') {
+      uiWs.startSession(existingWorkspace.workspaceId, { prompt, whenDraftExists: 'append' })
+      return 'prefilled'
+    }
+
+    // Shared-workspace linked worktree: spawn or reuse a blank session under
+    // the parent repository Workspace, switch its working directory to this
+    // worktree, open it, and initialize the composer draft on that session.
+    if (readSwitchSessionDirectory() && typeof sessionsApi.create === 'function' && typeof uiWs.openSession === 'function') {
+      const repoRoot = await resolveRepoRootForWorktree(targetPath, options?.repoRoot)
+      if (repoRoot !== undefined && pathKey(repoRoot) !== targetKey) {
+        const existingParent = workspacesSnapshot.items.find(
+          item => pathKey(item.path) === pathKey(repoRoot),
+        )
+        if (existingParent !== undefined) {
+          const reusableBlank = findReusableBlankSessionInWorktree(
+            {
+              workspaceId: existingParent.workspaceId as string,
+              path: existingParent.path,
+              sessionIds: existingParent.sessionIds as readonly string[],
+            },
+            targetPath,
+            ctx.sessions.list.getSnapshot() as SessionListSnapshotLike,
+            workspacesSnapshot.archivedSessionIds as readonly string[],
+          )
+          if (reusableBlank !== undefined) {
+            const reusableId = reusableBlank as SessionId
+            await clearPendingWorktreeRequests(reusableBlank)
+            uiWs.openSession(reusableId)
+            return await prefillRetainedSession(reusableId)
+          }
+        }
+        const parentWorkspace = existingParent ?? await ctx.workspaces.create({ path: repoRoot })
+        const newSessionId = await sessionsApi.create({ workspaceId: parentWorkspace.workspaceId })
+        cancelOfficialWorktree(newSessionId)
+        const moved = await requestSetSessionDirectory(newSessionId as string, targetPath)
+        if (!moved.ok) throw new Error(moved.error)
+        uiWs.openSession(newSessionId)
+        void sessionsApi.refreshProjections?.(newSessionId).catch(() => {})
+        void gitCache.refresh([targetPath])
+        return await prefillRetainedSession(newSessionId)
+      }
+    }
+
+    // Fallback: register the directory as a workspace and start a session with prompt.
+    const workspace = existingWorkspace ?? await ctx.workspaces.create({ path: targetPath })
+    if (typeof uiWs.startSession === 'function') {
+      uiWs.startSession(workspace.workspaceId, { prompt, whenDraftExists: 'append' })
+      return 'prefilled'
+    }
+    return await sendReferenceToChat(prompt)
+  }
+
   const chipInjected = (): BranchChipInjected => ({
     adoptWorktree,
     isSwitchSessionDirectory: readSwitchSessionDirectory,
     armDeferredWorktree,
+    openSessionWithPrompt,
     describeWorktreeRemoval: (path) => {
       const facts = ownershipFacts(path)
       return { running: facts.running, archiveCount: facts.archiveIds.length }

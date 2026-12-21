@@ -11,7 +11,7 @@ import { appendFile, copyFile, mkdir, readFile, rm, stat, writeFile } from 'node
 import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { generateRandomBranchName, localBranchName } from './normalize.js'
 import { stripProgress } from './progress.js'
-import type { BranchEntry, WorktreeEntry, WorkspaceGitFacts } from './wire.js'
+import type { BranchEntry, UpdateFailureDetails, UpdateInProgressOp, UpdateStrategy, WorktreeEntry, WorkspaceGitFacts } from './wire.js'
 
 /** One process result as the seam reports it. */
 export interface ExecResult {
@@ -1032,34 +1032,315 @@ export class CancelledError extends Error {
 export interface UpdateOutcome {
   branch: string
   updated: boolean
+  strategy?: UpdateStrategy
+}
+
+/** Options controlling {@link updateBranch}. */
+export interface UpdateBranchOptions {
+  /** Sync strategy; defaults to `ff-only`. */
+  strategy?: UpdateStrategy
+  /** Skip `fetchAll` when the caller already synced remotes. */
+  skipFetch?: boolean
+  /** Automatically stash and reapply local tracked changes (`--autostash`). */
+  autostash?: boolean
+  /** Filesystem existence seam for probing MERGE_HEAD / rebase state in tests. */
+  pathExists?: (path: string) => boolean
+}
+
+/** Structured recoverable failure raised by {@link updateBranch}. */
+export class UpdateRecoveryError extends Error {
+  constructor(
+    message: string,
+    readonly details: UpdateFailureDetails,
+    readonly httpStatus: number = 400,
+  ) {
+    super(message)
+    this.name = 'UpdateRecoveryError'
+  }
+}
+
+async function safeGitMaybe(exec: Exec, cwd: string, args: readonly string[]): Promise<string | undefined> {
+  try {
+    return await gitMaybe(exec, cwd, args)
+  } catch {
+    // Scripted test executors throw on unscripted diagnostic calls; degrade cleanly.
+    return undefined
+  }
 }
 
 /**
- * Update the CURRENT checkout: fetch every remote, then fast-forward the
- * branch checked out by `cwd` to its upstream (`@{u}`) — IDEA's "update
- * selected branch" in its default merge mode. Deliberately `--ff-only`:
- * a diverged local branch refuses rather than silently rebase/merge, and
- * uncommitted working-tree changes are git's own call to reject — the
- * plugin never stashes behind the user's back. Runs at the queried
- * directory's own toplevel, so a linked-worktree session updates the
- * branch ITS worktree holds.
+ * Resolve the checkout's git directory directly from the filesystem (walking
+ * upward for `.git` directory or linked-worktree `gitdir:` file), avoiding an
+ * extra git process spawn on every update call.
+ */
+async function resolveGitDirFromFs(cwd: string): Promise<string | undefined> {
+  let cursor = cwd
+  for (;;) {
+    const candidate = join(cursor, '.git')
+    try {
+      const info = await stat(candidate)
+      if (info.isDirectory()) return candidate
+      if (info.isFile()) {
+        const text = await readFile(candidate, 'utf8')
+        const firstLine = (text.split(/\r?\n/, 1)[0] ?? '').trim()
+        if (!firstLine.startsWith('gitdir:')) return undefined
+        const target = firstLine.slice('gitdir:'.length).trim()
+        return target === '' ? undefined : resolve(dirname(candidate), target)
+      }
+      return undefined
+    } catch {
+      const parent = dirname(cursor)
+      if (parent === cursor) return undefined
+      cursor = parent
+    }
+  }
+}
+
+/**
+ * Detect whether `cwd`'s git directory currently holds an unfinished merge or
+ * rebase (works for both main checkouts and linked worktrees with zero git
+ * spawns on real directories).
+ */
+export async function detectInProgressUpdateOp(
+  exec: Exec,
+  cwd: string,
+  pathExists: (path: string) => boolean = existsSync,
+  allowGitFallback = false,
+): Promise<UpdateInProgressOp | undefined> {
+  let gitDir = await resolveGitDirFromFs(cwd)
+  if (gitDir === undefined && allowGitFallback) {
+    const raw = (await safeGitMaybe(exec, cwd, ['rev-parse', '--git-dir']))?.trim()
+    if (raw !== undefined && raw !== '') gitDir = resolve(cwd, raw)
+  }
+  if (gitDir === undefined) return undefined
+  if (pathExists(join(gitDir, 'rebase-merge')) || pathExists(join(gitDir, 'rebase-apply'))) {
+    return 'rebase'
+  }
+  if (pathExists(join(gitDir, 'MERGE_HEAD'))) {
+    return 'merge'
+  }
+  return undefined
+}
+
+/** List unmerged (conflicted) file paths in the working tree. */
+export async function listConflictedFiles(exec: Exec, cwd: string): Promise<string[]> {
+  const raw = await safeGitMaybe(exec, cwd, ['diff', '--name-only', '--diff-filter=U'])
+  if (raw === undefined) return []
+  const seen = new Set<string>()
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (trimmed !== '') seen.add(trimmed)
+  }
+  return [...seen].sort((a, b) => a.localeCompare(b))
+}
+
+/** Snapshot branch, upstream, ahead/behind counts, dirty count, and conflict state. */
+async function inspectUpdateContext(
+  exec: Exec,
+  cwd: string,
+  pathExists: (path: string) => boolean = existsSync,
+): Promise<{
+  branch: string
+  upstream: string | undefined
+  ahead: number
+  behind: number
+  dirty: number
+  inProgressOp: UpdateInProgressOp | undefined
+  conflictedFiles: string[]
+}> {
+  const [branchRaw, upstreamRaw, statusRaw, inProgressOp, conflictedFiles] = await Promise.all([
+    safeGitMaybe(exec, cwd, ['branch', '--show-current']),
+    safeGitMaybe(exec, cwd, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']),
+    safeGitMaybe(exec, cwd, ['status', '--porcelain']),
+    detectInProgressUpdateOp(exec, cwd, pathExists, true),
+    listConflictedFiles(exec, cwd),
+  ])
+  const branch = branchRaw?.trim() ?? ''
+  const upstreamTrimmed = upstreamRaw?.trim() ?? ''
+  const upstream = upstreamTrimmed === '' || upstreamTrimmed === '@{u}' ? undefined : upstreamTrimmed
+  const dirty = statusRaw === undefined
+    ? 0
+    : statusRaw.split(/\r?\n/).filter(line => line.trim() !== '').length
+
+  let ahead = 0
+  let behind = 0
+  if (upstream !== undefined) {
+    const lr = (await safeGitMaybe(exec, cwd, ['rev-list', '--left-right', '--count', 'HEAD...@{u}']))?.trim()
+    if (lr !== undefined) {
+      const match = /^(\d+)\s+(\d+)$/.exec(lr)
+      if (match !== null) {
+        ahead = Number(match[1])
+        behind = Number(match[2])
+      }
+    }
+  }
+  return { branch, upstream, ahead, behind, dirty, inProgressOp, conflictedFiles }
+}
+
+const DIVERGED_PATTERN = /not possible to fast-forward|diverging branches can't be fast-forwarded/i
+const DIRTY_PATTERN = /would be overwritten by merge|please commit your changes or stash them|cannot rebase: you have unstaged changes|cannot rebase: your index contains uncommitted changes|untracked working tree files would be overwritten/i
+const NO_UPSTREAM_PATTERN = /no upstream configured|does not have (?:an |any )?upstream|no tracking information for the current branch|unknown revision.*@\{u\}/i
+const STASH_CONFLICT_PATTERN = /applying autostash resulted in conflicts|could not restore untracked files from stash|autostash.*conflict/i
+
+function buildFailureDetails(
+  kind: UpdateFailureDetails['kind'],
+  ctx: Awaited<ReturnType<typeof inspectUpdateContext>>,
+  overrides: { operation?: UpdateInProgressOp; conflictedFiles?: string[] } = {},
+): UpdateFailureDetails {
+  const files = overrides.conflictedFiles ?? ctx.conflictedFiles
+  return {
+    kind,
+    branch: ctx.branch,
+    ...(ctx.upstream === undefined ? {} : { upstream: ctx.upstream }),
+    ahead: ctx.ahead,
+    behind: ctx.behind,
+    dirty: ctx.dirty,
+    ...(overrides.operation === undefined ? {} : { operation: overrides.operation }),
+    ...(files.length === 0 ? {} : { conflictedFiles: files }),
+  }
+}
+
+/**
+ * Update the CURRENT checkout: fetch every remote (unless `skipFetch`), then
+ * update the branch checked out by `cwd` to its upstream (`@{u}`).
+ *
+ * Default strategy is `--ff-only`: diverged branches, dirty working trees,
+ * and missing upstreams surface as {@link UpdateRecoveryError} with structured
+ * repository facts so the UI can guide the user through merge, rebase,
+ * autostash, hard reset, or Agent handoff. Explicit `merge` / `rebase` leave
+ * conflict markers intact on conflict and raise `conflict` (`409`).
  * @param exec - executor seam.
  * @param cwd - directory whose checked-out branch is updated.
  * @param live - optional live output / cancellation of the fetch step.
- * @returns the branch name and whether HEAD actually moved (false = the
- * upstream already contained it).
+ * @param options - sync strategy, `skipFetch`, and `autostash` options.
  */
-export async function updateBranch(exec: Exec, cwd: string, live?: LiveRun): Promise<UpdateOutcome> {
-  await fetchAll(exec, cwd, live)
-  // Cancelled in the instant between the fetch ending and now: honour it,
-  // never move the user's branch after they said stop.
-  if (live?.signal?.aborted) throw new CancelledError()
+export async function updateBranch(
+  exec: Exec,
+  cwd: string,
+  live?: LiveRun,
+  options: UpdateBranchOptions = {},
+): Promise<UpdateOutcome> {
+  const strategy: UpdateStrategy = options.strategy ?? 'ff-only'
+  const skipFetch = options.skipFetch === true
+  const autostash = options.autostash === true
+  const pathExists = options.pathExists ?? existsSync
+
+  const existingOp = await detectInProgressUpdateOp(exec, cwd, pathExists)
+  if (existingOp !== undefined) {
+    const ctx = await inspectUpdateContext(exec, cwd, pathExists)
+    throw new UpdateRecoveryError(
+      `A git ${existingOp} is already in progress; resolve conflicts or abort before updating.`,
+      buildFailureDetails('in_progress', ctx, { operation: existingOp }),
+      409,
+    )
+  }
+
+  if (!skipFetch) {
+    await fetchAll(exec, cwd, live)
+    // Cancelled in the instant between the fetch ending and now: honour it,
+    // never move the user's branch after they said stop.
+    if (live?.signal?.aborted) throw new CancelledError()
+  }
   live?.onMerge?.()
   const before = (await git(exec, cwd, ['rev-parse', 'HEAD'])).trim()
-  await git(exec, cwd, ['merge', '--ff-only', '@{u}'])
+
+  const runArgs: string[] =
+    strategy === 'reset-hard'
+      ? ['reset', '--hard', '@{u}']
+      : strategy === 'merge'
+        ? ['-c', 'core.editor=:', 'merge', '--no-edit', ...(autostash ? ['--autostash'] : []), '@{u}']
+        : strategy === 'rebase'
+          ? ['-c', 'core.editor=:', '-c', 'sequence.editor=:', 'rebase', ...(autostash ? ['--autostash'] : []), '@{u}']
+          : ['merge', '--ff-only', ...(autostash ? ['--autostash'] : []), '@{u}']
+
+  try {
+    await git(exec, cwd, runArgs)
+  } catch (error) {
+    if (!(error instanceof GitError)) throw error
+    const combined = `${error.message}\n${error.stderr}`
+    const ctx = await inspectUpdateContext(exec, cwd, pathExists)
+
+    if (ctx.inProgressOp !== undefined) {
+      throw new UpdateRecoveryError(
+        error.message,
+        buildFailureDetails('conflict', ctx, { operation: ctx.inProgressOp }),
+        409,
+      )
+    }
+
+    if (ctx.conflictedFiles.length > 0 || STASH_CONFLICT_PATTERN.test(combined)) {
+      throw new UpdateRecoveryError(
+        error.message,
+        buildFailureDetails('stash_conflict', ctx, {
+          ...(strategy === 'merge' || strategy === 'rebase' ? { operation: strategy } : {}),
+        }),
+        409,
+      )
+    }
+
+    if (NO_UPSTREAM_PATTERN.test(combined)) {
+      throw new UpdateRecoveryError(error.message, buildFailureDetails('no_upstream', ctx), 400)
+    }
+
+    if (DIVERGED_PATTERN.test(combined)) {
+      throw new UpdateRecoveryError(error.message, buildFailureDetails('diverged', ctx), 400)
+    }
+
+    if (DIRTY_PATTERN.test(combined)) {
+      const kind = ctx.ahead > 0 && ctx.behind > 0 ? 'diverged' : 'dirty'
+      throw new UpdateRecoveryError(error.message, buildFailureDetails(kind, ctx), 400)
+    }
+
+    throw error
+  }
+
+  // Some Git versions return exit 0 on `rebase --autostash` / `merge --autostash`
+  // even when reapplying the autostash produced unmerged conflicts.
+  if (autostash) {
+    const conflicts = await listConflictedFiles(exec, cwd)
+    if (conflicts.length > 0) {
+      const ctx = await inspectUpdateContext(exec, cwd, pathExists)
+      throw new UpdateRecoveryError(
+        'Applying autostash resulted in conflicts.',
+        buildFailureDetails('stash_conflict', ctx, {
+          ...(strategy === 'merge' || strategy === 'rebase' ? { operation: strategy } : {}),
+          conflictedFiles: conflicts,
+        }),
+        409,
+      )
+    }
+  }
+
   const after = (await git(exec, cwd, ['rev-parse', 'HEAD'])).trim()
   const branch = (await gitMaybe(exec, cwd, ['branch', '--show-current']))?.trim() ?? ''
-  return { branch, updated: before !== after }
+  return {
+    branch,
+    updated: before !== after,
+    ...(options.strategy === undefined ? {} : { strategy }),
+  }
+}
+
+/**
+ * Abort an in-progress merge or rebase in `cwd` and restore the pre-sync state.
+ * @param exec - executor seam.
+ * @param cwd - worktree directory holding the unfinished operation.
+ * @param expectedOp - optional operation hint; the actual detected operation wins.
+ * @param pathExists - optional fs existence seam for tests.
+ */
+export async function abortUpdate(
+  exec: Exec,
+  cwd: string,
+  expectedOp?: UpdateInProgressOp,
+  pathExists: (path: string) => boolean = existsSync,
+): Promise<{ aborted: true; operation: UpdateInProgressOp; branch: string }> {
+  const detected = await detectInProgressUpdateOp(exec, cwd, pathExists, true)
+  const operation = detected ?? expectedOp
+  if (operation === undefined) {
+    throw new Error('No merge or rebase is currently in progress')
+  }
+  await git(exec, cwd, [operation, '--abort'])
+  const branch = (await gitMaybe(exec, cwd, ['branch', '--show-current']))?.trim() ?? ''
+  return { aborted: true, operation, branch }
 }
 
 /** Guard for route inputs: a non-empty absolute directory path. */

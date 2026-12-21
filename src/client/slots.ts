@@ -108,4 +108,14 @@ export interface BranchChipInjected {
    * Workspace). Nothing is written to disk until the first message is sent.
    */
   armDeferredWorktree?: (spec: DeferredWorktreeSpec, options?: AdoptWorktreeOptions) => Promise<void>
+  /**
+   * Open a new (or reusable blank) session scoped to `cwd` and prefill its
+   * composer draft with `prompt` without auto-sending. Supports both standalone
+   * workspaces and shared-workspace linked worktrees.
+   */
+  openSessionWithPrompt?: (
+    cwd: string,
+    prompt: string,
+    options?: { readonly repoRoot?: string | undefined },
+  ) => Promise<'prefilled' | 'inserted' | 'copied' | 'failed'>
 }

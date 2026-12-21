@@ -9,6 +9,9 @@ Status: implemented
 ## Decision
 
 > [!NOTE]
+> 本决策中“分叉或脏工作区仅弹不可操作 Toast、不做 merge/rebase 恢复”的交互与失败契约已于 2026-12-25 由 [DR: 更新分叉、脏工作区与冲突恢复闭环（策略选择 + 冲突中止 + 新会话预填交接 Agent）](2026-12-25-update-recovery-and-agent-handoff.md) 扩展取代：默认更新仍保持 `fetchAll` + `--ff-only` 保护，无法快进或遇冲突时弹出恢复对话框，支持合并、变基、自动暂存、折叠确认强制重置、冲突中止以及一键预填提示词到本工作区新会话。
+
+> [!NOTE]
 > 本决策中“为更新入口不扩展 upstream 契约”的范围已于 2026-10-15 由 [DR: 分支显式推送、首次发布确认与 IDEA 同步箭头](2026-10-15-branch-push-and-colored-tracking.md) 扩展：首次发布需要 upstream 字段，当前行右键据此提供更新；工具条仍保留原有行为。
 
 > [!NOTE]

@@ -6,7 +6,7 @@
 import { basename, dirname, join, resolve } from 'node:path'
 import { mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { runPostCreateCopy, type CopyFilesSeams } from './copy-files.js'
-import { addWorktree, addWorktreeAtCommit, addWorktreeCutout, appendWorktreeExclude, CancelledError, carryUncommittedChanges, countBranchAheadOfHead, createBranch, cutoutBranchName, deleteBranchWithOid, fastForwardMergeBranch, fetchAll, fetchRefToTip, fsDirExists, fsExcludeSeams, GitError, inspectWorktree, isAbsoluteDir, isBranchMergedIntoHead, listRemotes, probeRemoteRef, probeRepo, probeWorkspaceGit, randomCutoutBranchName, readWorktreePrSha, removeWorktree, renameBranch, resolveBranch, restoreBranch, runPostCreateCommand, switchBranch, updateBranch, updateCleanWorktreeToCommit, writeWorktreeBaseBranch, writeWorktreePrSha, type DirExists, type ExcludeSeams, type Exec, type LiveRun } from './git.js'
+import { abortUpdate, addWorktree, addWorktreeAtCommit, addWorktreeCutout, appendWorktreeExclude, CancelledError, carryUncommittedChanges, countBranchAheadOfHead, createBranch, cutoutBranchName, deleteBranchWithOid, fastForwardMergeBranch, fetchAll, fetchRefToTip, fsDirExists, fsExcludeSeams, GitError, inspectWorktree, isAbsoluteDir, isBranchMergedIntoHead, listRemotes, probeRemoteRef, probeRepo, probeWorkspaceGit, randomCutoutBranchName, readWorktreePrSha, removeWorktree, renameBranch, resolveBranch, restoreBranch, runPostCreateCommand, switchBranch, updateBranch, updateCleanWorktreeToCommit, UpdateRecoveryError, writeWorktreeBaseBranch, writeWorktreePrSha, type DirExists, type ExcludeSeams, type Exec, type LiveRun } from './git.js'
 import { readCheckedOutBranch } from './head.js'
 import { HistoryCancelledError, invalidateAuthorCache, readAuthors, readHistory, readCommit } from './history.js'
 import { classifyRemotes, fetchPrMeta, formatPrBaseLabel, loadPrContext, PrResolutionError, resolvePrTarget, type ForgeServiceLike } from './pr.js'
@@ -16,7 +16,7 @@ import { isAbsoluteConfigPath, sanitizeBranchDir } from './normalize.js'
 import { createProgressReader } from './progress.js'
 import { resolveRootDir } from './settings.js'
 import type {
-  ArmDeferredWorktreeBody, CreateBranchBody, CreateBranchResult, CreateWorktreeBody, CreateWorktreeResult, DeferredPrCheckoutSpec, DeferredWorktreeActionBody, DeferredWorktreePhase, DeferredWorktreeSnapshot, DeferredWorktreeSpec, DeleteBranchBody, DeleteBranchResult, EnsureDirectoryBody, EnsureDirectoryResult, FetchBody, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeBody, InspectWorktreeResult, MergeCleanupBody, MergeCleanupResult, PathExistsResult, PushBody, PushPlan, PushPreview, PushPreviewBody, PushResult, PushPlanBody, PurgeDirectoryBody, PurgeDirectoryResult, RemoveWorktreeBody, RemoveWorktreeResult, RenameBranchBody, RenameBranchResult, RepoStatus, RestoreBranchBody, RestoreBranchResult, RouteError, SetSessionDirectoryBody, SetSessionDirectoryResult, SwitchBody, SwitchResult, SyncEvent, UpdateBody, UpdateResult, WorktreesAllResult,
+  ArmDeferredWorktreeBody, CreateBranchBody, CreateBranchResult, CreateWorktreeBody, CreateWorktreeResult, DeferredPrCheckoutSpec, DeferredWorktreeActionBody, DeferredWorktreePhase, DeferredWorktreeSnapshot, DeferredWorktreeSpec, DeleteBranchBody, DeleteBranchResult, EnsureDirectoryBody, EnsureDirectoryResult, FetchBody, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeBody, InspectWorktreeResult, MergeCleanupBody, MergeCleanupResult, PathExistsResult, PushBody, PushPlan, PushPreview, PushPreviewBody, PushResult, PushPlanBody, PurgeDirectoryBody, PurgeDirectoryResult, RemoveWorktreeBody, RemoveWorktreeResult, RenameBranchBody, RenameBranchResult, RepoStatus, RestoreBranchBody, RestoreBranchResult, RouteError, SetSessionDirectoryBody, SetSessionDirectoryResult, SwitchBody, SwitchResult, SyncEvent, UpdateAbortBody, UpdateAbortResult, UpdateBody, UpdateInProgressOp, UpdateResult, UpdateStrategy, WorktreesAllResult,
 } from './wire.js'
 import type { DeferredCreateOutcome, DeferredWorktreeCoordinator } from './deferred-worktree.js'
 
@@ -97,7 +97,7 @@ export async function fsMkdirRecursive(path: string): Promise<void> {
 /** One route outcome: HTTP status plus the JSON body. */
 export interface RouteOutcome {
   status: number
-  body: AuthorList | CommitHistory | CommitDetail | PushPlan | PushPreview | PushResult | RepoStatus | HeadStatus | CreateWorktreeResult | SwitchResult | CreateBranchResult | FetchResult | UpdateResult | GroupWorkspacesResult | InspectWorktreeResult | RemoveWorktreeResult | PathExistsResult | EnsureDirectoryResult | WorktreesAllResult | PurgeDirectoryResult | SetSessionDirectoryResult | DeferredWorktreeSnapshot | PrContextResult | PrResolveResult | PrCheckoutResult | { ok: true } | RouteError
+  body: AuthorList | CommitHistory | CommitDetail | PushPlan | PushPreview | PushResult | RepoStatus | HeadStatus | CreateWorktreeResult | SwitchResult | CreateBranchResult | FetchResult | UpdateResult | UpdateAbortResult | GroupWorkspacesResult | InspectWorktreeResult | RemoveWorktreeResult | PathExistsResult | EnsureDirectoryResult | WorktreesAllResult | PurgeDirectoryResult | SetSessionDirectoryResult | DeferredWorktreeSnapshot | PrContextResult | PrResolveResult | PrCheckoutResult | { ok: true } | RouteError
 }
 
 /** Uniform failure envelope. */
@@ -1133,20 +1133,28 @@ async function handlePushAction(deps: RouteDeps, body: unknown, execute: boolean
   }
 }
 
+const VALID_UPDATE_STRATEGIES = new Set<UpdateStrategy>(['ff-only', 'merge', 'rebase', 'reset-hard'])
+const VALID_UPDATE_OPS = new Set<UpdateInProgressOp>(['merge', 'rebase'])
+
 /**
- * POST /update — update the CURRENT checkout: fetch every remote, then
- * fast-forward the branch checked out by the queried directory to its
- * upstream. Divergence, a missing upstream, and conflicting working-tree
- * changes all surface as 400 envelopes carrying git's own explanation.
+ * POST /update — update the CURRENT checkout: fetch every remote (unless
+ * `skipFetch`), then sync the checked-out branch to its upstream using the
+ * requested strategy (`ff-only` by default, or `merge` / `rebase` /
+ * `reset-hard`). Recoverable failures (divergence, dirty working tree,
+ * conflicts, unfinished merge/rebase, missing upstream) return structured
+ * `code` + `update` details alongside git's own message.
  * @param deps - host dependencies.
  * @param body - parsed request body.
  * @param live - the streaming channel (absent = the plain request).
  */
 export async function handleUpdate(deps: RouteDeps, body: unknown, live?: RouteLive): Promise<RouteOutcome> {
-  const parsed = readBody<UpdateBody>(body, ['repoPath'])
+  const parsed = readBody<UpdateBody>(body, ['repoPath'], ['skipFetch', 'autostash'], ['strategy'])
   if (isOutcome(parsed)) return parsed
-  const { repoPath } = parsed
+  const { repoPath, skipFetch, autostash, strategy } = parsed
   if (!isAbsoluteDir(repoPath)) return fail(400, '"repoPath" must be an absolute directory')
+  if (strategy !== undefined && !VALID_UPDATE_STRATEGIES.has(strategy)) {
+    return fail(400, `body key "strategy" must be one of ff-only, merge, rebase, reset-hard`)
+  }
   const { run, end } = startLive(live)
   try {
     const facts = await probeRepo(deps.exec, repoPath, deps.dirExists)
@@ -1155,15 +1163,61 @@ export async function handleUpdate(deps: RouteDeps, body: unknown, live?: RouteL
     // session "update current branch" means the branch that worktree holds.
     // `repoRoot` would fast-forward the main checkout behind the user's back
     // (both are the same directory when the session IS the main checkout).
-    const outcome = await updateBranch(deps.exec, facts.toplevel, run)
-    const result: UpdateResult = { branch: outcome.branch, updated: outcome.updated }
+    const outcome = await updateBranch(deps.exec, facts.toplevel, run, {
+      ...(strategy === undefined ? {} : { strategy }),
+      ...(skipFetch === undefined ? {} : { skipFetch }),
+      ...(autostash === undefined ? {} : { autostash }),
+    })
+    const result: UpdateResult = {
+      branch: outcome.branch,
+      updated: outcome.updated,
+      ...(outcome.strategy === undefined ? {} : { strategy: outcome.strategy }),
+    }
     return { status: 200, body: result }
   } catch (error) {
     if (error instanceof CancelledError) return fail(499, error.message)
+    if (error instanceof UpdateRecoveryError) {
+      return {
+        status: error.httpStatus,
+        body: {
+          error: error.message,
+          code: `update_${error.details.kind}`,
+          update: error.details,
+        },
+      }
+    }
     if (error instanceof GitError) return gitFailure(error)
     return fail(500, error instanceof Error ? error.message : String(error))
   } finally {
     end()
+  }
+}
+
+/**
+ * POST /update-abort — abort an in-progress merge or rebase in the queried
+ * checkout and restore its pre-sync state.
+ * @param deps - host dependencies.
+ * @param body - parsed request body: `{ repoPath, operation? }`.
+ */
+export async function handleUpdateAbort(deps: RouteDeps, body: unknown): Promise<RouteOutcome> {
+  const parsed = readBody<UpdateAbortBody>(body, ['repoPath'], [], ['operation'])
+  if (isOutcome(parsed)) return parsed
+  const { repoPath, operation } = parsed
+  if (!isAbsoluteDir(repoPath)) return fail(400, '"repoPath" must be an absolute directory')
+  if (operation !== undefined && !VALID_UPDATE_OPS.has(operation)) {
+    return fail(400, 'body key "operation" must be "merge" or "rebase"')
+  }
+  try {
+    const facts = await probeRepo(deps.exec, repoPath, deps.dirExists)
+    if (facts === undefined) return fail(400, `"${repoPath}" is not inside a git repository`)
+    const result = await abortUpdate(deps.exec, facts.toplevel, operation)
+    return { status: 200, body: result }
+  } catch (error) {
+    if (error instanceof GitError) return gitFailure(error)
+    if (error instanceof Error && error.message.includes('No merge or rebase')) {
+      return fail(400, error.message)
+    }
+    return fail(500, error instanceof Error ? error.message : String(error))
   }
 }
 

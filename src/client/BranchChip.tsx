@@ -72,11 +72,13 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 // `useSessions`) into the input-left runtime kit.
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import { branchNameIssue, localBranchName } from '../normalize.ts'
-import type { BranchEntry, PushBody, RepoStatus, WorktreeEntry } from '../wire.ts'
-import { fetchStatus, requestCreateBranch, requestDeleteBranch, requestFetch, requestInspectWorktree, requestMergeCleanupWorktree, requestPush, requestRenameBranch, requestRestoreBranch, requestSwitch, requestUpdate, requestWorktree, requestWorktreeCutout } from './api.ts'
+import type { BranchEntry, PushBody, RepoStatus, UpdateFailureDetails, UpdateInProgressOp, UpdateStrategy, WorktreeEntry } from '../wire.ts'
+import { fetchStatus, requestCreateBranch, requestDeleteBranch, requestFetch, requestInspectWorktree, requestMergeCleanupWorktree, requestPush, requestRenameBranch, requestRestoreBranch, requestSwitch, requestUpdate, requestUpdateAbort, requestWorktree, requestWorktreeCutout } from './api.ts'
+import { sendReferenceToChat } from './composer-insert.ts'
 import { selectSessionDirectory } from './session-directory.ts'
 import { subscribeCheckedOutBranch } from './head-poll.ts'
 import { PushDialog } from './PushDialog.tsx'
+import { UpdateSyncModal } from './UpdateSyncModal.tsx'
 import { forgetAuthors } from './author-cache.ts'
 import { BranchMenu, PopConfirmBody, type BranchConfirmFly, type BranchRow } from './BranchMenu.tsx'
 import { branchFactsStamp, repoHasRemotes } from './branch-tree.ts'
@@ -480,7 +482,7 @@ function ChipConfirm({
 }
 
 /** The tool-row entry registered into conversation.input.left. */
-export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktree, isSwitchSessionDirectory, armDeferredWorktree, describeWorktreeRemoval, removeWorktree, cleanupWorktreeDsh, onWorktreeRemoved, pruneWorktrees, openGraphByDefault, t }: BranchChipDockProps) {
+export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktree, isSwitchSessionDirectory, armDeferredWorktree, openSessionWithPrompt, describeWorktreeRemoval, removeWorktree, cleanupWorktreeDsh, onWorktreeRemoved, pruneWorktrees, openGraphByDefault, t }: BranchChipDockProps) {
   const cwd = useSessions(state => selectSessionDirectory(state as never, sessionId))
   const session = useSession(s => s)
   const [repo, refresh] = useRepoStatus(cwd, sessionId)
@@ -493,6 +495,11 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
   const [pushBranch, setPushBranch] = useState<string | null>(null)
   /** Set when the push window is coming back after a failed push. */
   const [pushResume, setPushResume] = useState<PushFailure | undefined>(undefined)
+  const [updateRecovery, setUpdateRecovery] = useState<{
+    details: UpdateFailureDetails
+    error: string | null
+    busy: boolean
+  } | null>(null)
   const [busy, setBusy] = useState(false)
   /** Inspect facts of the staged worktree removal, keyed to its directory:
    * a confirm staged for one path never shows another's facts, and a restage
@@ -551,6 +558,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     setMergeCleanup(null)
     setPushBranch(null)
     setPushResume(undefined)
+    setUpdateRecovery(null)
     setMenuOpen(false)
   }, [cwd])
 
@@ -992,11 +1000,25 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     pushToast(t('fetchDone'))
   }, [blocked, cwd, noteBranchSync, pushToast, refresh, showError, t])
 
+  const fallbackUpdateDetails = useCallback((kind: 'diverged' | 'dirty'): UpdateFailureDetails => {
+    const facts = repo.facts
+    const branch = facts?.currentBranch ?? 'HEAD'
+    const current = facts?.branches.find(b => b.kind === 'local' && b.name === branch)
+    return {
+      kind,
+      branch,
+      ...(current?.upstream === undefined ? {} : { upstream: current.upstream }),
+      ahead: current?.ahead ?? 0,
+      behind: current?.behind ?? 0,
+      dirty: kind === 'dirty' ? 1 : 0,
+    }
+  }, [repo.facts])
+
   /** Update-current-branch flow: POST /update (fetch every remote, then
    * fast-forward the checked-out branch to its upstream), then refetch the
    * status in place — same job-store and keep-the-menu-open semantics as the
-   * fetch sync. The toast tells the two apart: fast-forwarded vs already up
-   * to date. */
+   * fetch sync. Recoverable failures (diverged, dirty, conflict, in_progress)
+   * open {@link UpdateSyncModal} instead of dead-ending on a toast. */
   const doUpdate = useCallback(async () => {
     if (cwd === undefined) {
       showError('no session directory')
@@ -1013,7 +1035,19 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
       return
     }
     if (!result.ok) {
+      if (result.update !== undefined && result.update.kind !== 'no_upstream') {
+        setConfirm(null)
+        setMenuOpen(false)
+        setUpdateRecovery({ details: result.update, error: null, busy: false })
+        return
+      }
       const kind = explainUpdateFailure(result.error)
+      if (kind === 'diverged' || kind === 'dirty') {
+        setConfirm(null)
+        setMenuOpen(false)
+        setUpdateRecovery({ details: fallbackUpdateDetails(kind), error: null, busy: false })
+        return
+      }
       if (kind !== null) pushToast(t(UPDATE_FAIL[kind]))
       else showError(updateErrorText(result.error))
       return
@@ -1021,7 +1055,96 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     await refresh()
     noteBranchSync()
     pushToast(result.updated ? t('updateDone', { branch: result.branch }) : t('updateUpToDate'))
-  }, [blocked, cwd, noteBranchSync, pushToast, refresh, showError, t])
+  }, [blocked, cwd, fallbackUpdateDetails, noteBranchSync, pushToast, refresh, showError, t])
+
+  const executeUpdateRecovery = useCallback(async (strategy: UpdateStrategy, autostash: boolean) => {
+    if (cwd === undefined || busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setUpdateRecovery(prev => prev === null ? null : { ...prev, busy: true, error: null })
+    try {
+      const result = await requestUpdate(cwd, undefined, {
+        strategy,
+        skipFetch: true,
+        ...(autostash ? { autostash: true } : {}),
+      })
+      if (currentCwdRef.current !== cwd) return
+      if (!result.ok) {
+        if (result.update !== undefined && result.update.kind !== 'no_upstream') {
+          const isNewStage = result.update.kind === 'conflict' || result.update.kind === 'in_progress' || result.update.kind === 'stash_conflict'
+          setUpdateRecovery({
+            details: result.update,
+            error: isNewStage ? null : updateErrorText(result.error),
+            busy: false,
+          })
+          await refresh()
+          noteBranchSync()
+          return
+        }
+        setUpdateRecovery(prev => prev === null ? null : { ...prev, busy: false, error: updateErrorText(result.error) })
+        return
+      }
+      setUpdateRecovery(null)
+      await refresh()
+      noteBranchSync()
+      if (strategy === 'merge') pushToast(t('updateDoneMerge', { branch: result.branch }))
+      else if (strategy === 'rebase') pushToast(t('updateDoneRebase', { branch: result.branch }))
+      else if (strategy === 'reset-hard') pushToast(t('updateDoneResetHard', { branch: result.branch }))
+      else pushToast(result.updated ? t('updateDone', { branch: result.branch }) : t('updateUpToDate'))
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [cwd, noteBranchSync, pushToast, refresh, t])
+
+  const abortUpdateRecovery = useCallback(async (operation: UpdateInProgressOp) => {
+    if (cwd === undefined || busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setUpdateRecovery(prev => prev === null ? null : { ...prev, busy: true, error: null })
+    try {
+      const result = await requestUpdateAbort(cwd, operation)
+      if (currentCwdRef.current !== cwd) return
+      if (!result.ok) {
+        setUpdateRecovery(prev => prev === null ? null : { ...prev, busy: false, error: updateErrorText(result.error) })
+        return
+      }
+      setUpdateRecovery(null)
+      await refresh()
+      noteBranchSync()
+      const opLabel = result.operation === 'rebase' ? t('updateModal.opRebase') : t('updateModal.opMerge')
+      pushToast(t('updateAbortDone', { op: opLabel }), 'success')
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [cwd, noteBranchSync, pushToast, refresh, t])
+
+  const handoffUpdateToAgent = useCallback(async (prompt: string) => {
+    if (cwd === undefined || busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setUpdateRecovery(prev => prev === null ? null : { ...prev, busy: true, error: null })
+    try {
+      const outcome = openSessionWithPrompt !== undefined
+        ? await openSessionWithPrompt(cwd, prompt, { repoRoot: repo.facts?.repoRoot })
+        : await sendReferenceToChat(prompt)
+      setUpdateRecovery(null)
+      if (outcome === 'prefilled') pushToast(t('updateAgentPrefilled'), 'success')
+      else if (outcome === 'inserted') pushToast(t('updateAgentInserted'), 'success')
+      else if (outcome === 'copied') pushToast(t('updateAgentCopied'), 'success')
+      else pushToast(t('errorGeneric', { message: 'Failed to hand off prompt to Agent' }))
+    } catch (cause) {
+      setUpdateRecovery(prev => prev === null ? null : {
+        ...prev,
+        busy: false,
+        error: cause instanceof Error ? cause.message : String(cause),
+      })
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [cwd, openSessionWithPrompt, pushToast, repo.facts?.repoRoot, t])
 
   /**
    * Push flow: the window hands the push over and closes; the push itself
@@ -1513,6 +1636,23 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
           setPushResume(undefined)
         }}
         onPush={options => doPush({ branch: pushBranch, ...options })} />}
+      {updateRecovery !== null && cwd !== undefined && (
+        <UpdateSyncModal
+          cwd={cwd}
+          repoName={facts.repoName}
+          details={updateRecovery.details}
+          error={updateRecovery.error}
+          busy={updateRecovery.busy}
+          t={t}
+          onExecute={(strategy, autostash) => { void executeUpdateRecovery(strategy, autostash) }}
+          onAbort={operation => { void abortUpdateRecovery(operation) }}
+          onHandoffAgent={prompt => { void handoffUpdateToAgent(prompt) }}
+          onClose={() => {
+            if (busyRef.current) return
+            setUpdateRecovery(null)
+          }}
+        />
+      )}
       {syncJob !== undefined && (
         <SyncProgress job={syncJob} branch={facts.currentBranch} t={t} onCancel={() => { cancelSyncJob(syncJob.cwd) }} />
       )}

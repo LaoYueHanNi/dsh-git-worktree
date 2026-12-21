@@ -107,9 +107,14 @@ export const ROUTE_MERGE_CLEANUP = `${ROUTE_PREFIX}/merge-cleanup`
  * Streams {@link SyncFrame} lines (NDJSON) so a long transfer can show progress. */
 export const ROUTE_FETCH = `${ROUTE_PREFIX}/fetch`
 
-/** POST ROUTE_PREFIX/update — fast-forward the current branch to its upstream.
+/** POST ROUTE_PREFIX/update — update the current branch to its upstream
+ * (fast-forward by default, or explicit merge / rebase / reset-hard).
  * Streams {@link SyncFrame} lines (NDJSON), like {@link ROUTE_FETCH}. */
 export const ROUTE_UPDATE = `${ROUTE_PREFIX}/update`
+
+/** POST ROUTE_PREFIX/update-abort — abort an in-progress merge or rebase in
+ * the checked-out worktree and restore the pre-sync state. */
+export const ROUTE_UPDATE_ABORT = `${ROUTE_PREFIX}/update-abort`
 
 /** POST push-plan — resolve the selected branch's push destination. */
 export const ROUTE_PUSH_PLAN = `${ROUTE_PREFIX}/push-plan`
@@ -476,21 +481,74 @@ export interface FetchResult {
   remote: string
 }
 
+/** Sync strategy accepted by POST /update. */
+export type UpdateStrategy = 'ff-only' | 'merge' | 'rebase' | 'reset-hard'
+
+/** In-progress Git sync operation occupying a worktree. */
+export type UpdateInProgressOp = 'merge' | 'rebase'
+
+/** Structured failure categories returned by POST /update for recovery UI. */
+export type UpdateFailureCode =
+  | 'diverged'
+  | 'dirty'
+  | 'conflict'
+  | 'in_progress'
+  | 'no_upstream'
+  | 'stash_conflict'
+
+/** Structured repository facts attached to recoverable POST /update failures. */
+export interface UpdateFailureDetails {
+  readonly kind: UpdateFailureCode
+  readonly branch: string
+  readonly upstream?: string
+  readonly ahead: number
+  readonly behind: number
+  readonly dirty: number
+  readonly operation?: UpdateInProgressOp
+  readonly conflictedFiles?: string[]
+}
+
 /** POST update request body. */
 export interface UpdateBody {
   /** Any directory inside the repository (workspace cwd) — the branch
    * checked out by THIS directory is the one updated. */
   repoPath: string
+  /** Sync strategy; omitted defaults to `ff-only`. */
+  strategy?: UpdateStrategy
+  /** Skip `fetchAll` when the caller already synced remotes in the previous step. */
+  skipFetch?: boolean
+  /** Automatically stash and reapply local tracked changes (`--autostash`). */
+  autostash?: boolean
 }
 
-/** POST update response body — fetch every remote, then fast-forward the
- * checked-out branch to its upstream. */
+/** POST update response body — fetch every remote (unless `skipFetch`), then
+ * update the checked-out branch to its upstream. */
 export interface UpdateResult {
   /** The branch that was updated (empty for a detached checkout, which
    * cannot be updated and always errors before this response). */
   branch: string
   /** False when the upstream already contained the branch (nothing moved). */
   updated: boolean
+  /** Non-default strategy actually executed, when explicit. */
+  strategy?: UpdateStrategy
+}
+
+/** POST update-abort request body. */
+export interface UpdateAbortBody {
+  /** Any directory inside the worktree holding the in-progress merge/rebase. */
+  repoPath: string
+  /** Optional hint of the operation being aborted. */
+  operation?: UpdateInProgressOp
+}
+
+/** POST update-abort response body. */
+export interface UpdateAbortResult {
+  /** Always true on 200. */
+  aborted: true
+  /** The operation that was aborted. */
+  operation: UpdateInProgressOp
+  /** Current branch after aborting. */
+  branch: string
 }
 
 /** Content type of a streamed route: one JSON {@link SyncFrame} per line. */
@@ -524,6 +582,8 @@ export interface RouteError {
   code?: string
   /** Optional structured parameters accompanying `code`. */
   params?: Record<string, string | number>
+  /** Structured repository context attached to recoverable `/update` failures. */
+  update?: UpdateFailureDetails
 }
 
 /** Git belonging facts of one workspace directory; null = not a git repository. */
