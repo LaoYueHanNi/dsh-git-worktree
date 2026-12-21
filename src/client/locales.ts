@@ -431,15 +431,23 @@ export type GitWorktreeKey =
   | 'updateDoneRebase'
   | 'updateDoneResetHard'
   | 'updateAbortDone'
+  | 'updateResolveDone'
+  | 'updateResolveSideOurs'
+  | 'updateResolveSideTheirs'
   | 'updateAgentPrefilled'
   | 'updateAgentInserted'
   | 'updateAgentCopied'
+  | 'updateModal.titleUpdate'
+  | 'updateModal.titleConflicts'
   | 'updateModal.titleDiverged'
   | 'updateModal.titleDirty'
   | 'updateModal.titleConflict'
   | 'updateModal.titleStashConflict'
   | 'updateModal.opMerge'
   | 'updateModal.opRebase'
+  | 'updateModal.opStash'
+  | 'updateModal.sectionStrategy'
+  | 'updateModal.statDirty'
   | 'updateModal.badgeDirty'
   | 'updateModal.badgeMerging'
   | 'updateModal.badgeRebasing'
@@ -474,6 +482,23 @@ export type GitWorktreeKey =
   | 'updateModal.submitAgent'
   | 'updateModal.submitDirtyAutostash'
   | 'updateModal.busy'
+  | 'updateModal.conflictRemaining'
+  | 'updateModal.conflictAllResolved'
+  | 'updateModal.stashAllResolved'
+  | 'updateModal.colName'
+  | 'updateModal.colDirectory'
+  | 'updateModal.colStatus'
+  | 'updateModal.selectAllAria'
+  | 'updateModal.statusConflict'
+  | 'updateModal.statusOurs'
+  | 'updateModal.statusTheirs'
+  | 'updateModal.acceptYours'
+  | 'updateModal.acceptTheirs'
+  | 'updateModal.mergeWithAgent'
+  | 'updateModal.rightPaneHint'
+  | 'updateModal.finishMergeBtn'
+  | 'updateModal.continueRebaseBtn'
+  | 'updateModal.doneCloseBtn'
   | 'updateModal.conflictKeptTitle'
   | 'updateModal.inProgressTitle'
   | 'updateModal.conflictKeptDesc'
@@ -481,6 +506,7 @@ export type GitWorktreeKey =
   | 'updateModal.stashConflictDesc'
   | 'updateModal.conflictFilesCount'
   | 'updateModal.previewPrompt'
+  | 'updateModal.promptAllResolvedNote'
   | 'updateModal.abortBtn'
   | 'updateModal.laterBtn'
   | 'updateModal.handoffConflictBtn'
@@ -929,15 +955,23 @@ export const en: Record<GitWorktreeKey, string> = {
   updateDoneRebase: 'Rebased {branch} onto its upstream',
   updateDoneResetHard: 'Reset {branch} to match its upstream',
   updateAbortDone: 'Aborted {op} and restored pre-sync state',
+  updateResolveDone: 'Resolved {n} file(s) using {side}',
+  updateResolveSideOurs: 'Yours (local)',
+  updateResolveSideTheirs: 'Theirs (remote)',
   updateAgentPrefilled: 'Opened a new session in this workspace with the prompt prefilled',
   updateAgentInserted: 'Inserted the sync prompt into the chat input',
   updateAgentCopied: 'Copied the sync prompt to clipboard',
+  'updateModal.titleUpdate': 'Update branch',
+  'updateModal.titleConflicts': 'Conflicts',
   'updateModal.titleDiverged': 'Cannot fast-forward · {repo}',
   'updateModal.titleDirty': 'Uncommitted changes block update · {repo}',
   'updateModal.titleConflict': '{op} has conflicts · {repo}',
   'updateModal.titleStashConflict': 'Autostash reapply has conflicts · {repo}',
   'updateModal.opMerge': 'Merge',
   'updateModal.opRebase': 'Rebase',
+  'updateModal.opStash': 'Stash',
+  'updateModal.sectionStrategy': 'Update type',
+  'updateModal.statDirty': '{n} modified',
   'updateModal.badgeDirty': '{n} uncommitted',
   'updateModal.badgeMerging': 'MERGING',
   'updateModal.badgeRebasing': 'REBASING',
@@ -945,43 +979,61 @@ export const en: Record<GitWorktreeKey, string> = {
   'updateModal.strategyGroupAria': 'Branch sync strategy',
   'updateModal.divergedLead': 'Remotes have been fetched. Local and upstream commits have diverged—choose how to sync:',
   'updateModal.dirtyLead': 'No local commits diverge from {upstream}, but {n} uncommitted change(s) would be overwritten:',
-  'updateModal.optionRebase': 'Rebase onto upstream (remote as base)',
-  'updateModal.optionRebaseDesc': 'Replay local commits on top of {upstream} to keep a linear history.',
-  'updateModal.optionRebaseDescCount': 'Replay {n} local commit(s) on top of {upstream} to keep a linear history.',
-  'updateModal.optionMerge': 'Merge upstream',
-  'updateModal.optionMergeDesc': 'Merge {upstream} into this branch with a merge commit, without rewriting local history.',
+  'updateModal.optionRebase': 'Rebase the current branch on top of incoming changes',
+  'updateModal.optionRebaseDesc': 'Replay local commits on top of {upstream}.',
+  'updateModal.optionRebaseDescCount': 'Replay {n} local commit(s) on top of {upstream}.',
+  'updateModal.optionMerge': 'Merge the incoming changes into the current branch',
+  'updateModal.optionMergeDesc': 'Preserve local history and create a merge commit with {upstream}.',
   'updateModal.optionAgent': 'Hand off to Agent',
-  'updateModal.optionAgentBadge': 'Prefill new session',
-  'updateModal.optionAgentDesc': 'Skip direct Git writes and open a new session in this workspace with a prefilled prompt for you to review and send.',
+  'updateModal.optionAgentBadge': 'New session',
+  'updateModal.optionAgentDesc': 'Skip Git writes and prefill a prompt in a new session of this workspace.',
   'updateModal.optionDirtyAutostash': 'Autostash and fast-forward',
-  'updateModal.optionDirtyAutostashDesc': 'Temporarily stash local changes, fast-forward to upstream, and reapply them automatically.',
-  'updateModal.optionDirtyAgentDesc': 'Open a new session in this workspace with a prefilled prompt so the Agent can decide whether to commit or stash before syncing.',
-  'updateModal.autostashLabel': 'Automatically stash uncommitted changes (--autostash)',
+  'updateModal.optionDirtyAutostashDesc': 'Stash {n} uncommitted change(s), fast-forward, and reapply automatically.',
+  'updateModal.optionDirtyAgentDesc': 'Prefill a prompt in a new session so the Agent can review or commit changes first.',
+  'updateModal.autostashLabel': 'Stash local changes before updating (--autostash)',
   'updateModal.autostashDirtyHint': '{n} uncommitted change(s) detected: stash before syncing and reapply automatically afterward.',
   'updateModal.autostashCleanHint': 'Stash tracked working-tree changes before syncing and reapply them afterward (no-op when clean).',
-  'updateModal.dangerToggle': 'Danger zone: force-reset to match remote',
-  'updateModal.resetLossBoth': '{ahead} unpushed local commit(s) and {dirty} uncommitted change(s)',
-  'updateModal.resetLossAhead': '{ahead} unpushed local commit(s)',
+  'updateModal.dangerToggle': 'Reset branch to match remote',
+  'updateModal.resetLossBoth': '{ahead} unpushed commit(s) and {dirty} uncommitted change(s)',
+  'updateModal.resetLossAhead': '{ahead} unpushed commit(s)',
   'updateModal.resetLossDirty': '{dirty} uncommitted change(s)',
   'updateModal.resetLossGeneric': 'local changes diverging from upstream',
-  'updateModal.resetWarn': 'Running git reset --hard {upstream} will permanently discard {loss}. This cannot be undone easily.',
-  'updateModal.resetAck': 'I understand and want to discard local changes',
-  'updateModal.resetConfirm': 'Force reset to remote',
-  'updateModal.submitRebase': 'Rebase onto upstream',
-  'updateModal.submitMerge': 'Merge upstream',
-  'updateModal.submitAgent': 'Prefill in new session',
-  'updateModal.submitDirtyAutostash': 'Stash & fast-forward',
+  'updateModal.resetWarn': 'Running git reset --hard {upstream} permanently discards {loss}.',
+  'updateModal.resetAck': 'Discard local changes',
+  'updateModal.resetConfirm': 'Force reset',
+  'updateModal.submitRebase': 'Rebase',
+  'updateModal.submitMerge': 'Merge',
+  'updateModal.submitAgent': 'Open new session',
+  'updateModal.submitDirtyAutostash': 'Stash & update',
   'updateModal.busy': 'Running…',
+  'updateModal.conflictRemaining': '{n} conflicted file(s) remaining',
+  'updateModal.conflictAllResolved': 'All conflicts resolved, ready to finish',
+  'updateModal.stashAllResolved': 'All stash conflicts resolved',
+  'updateModal.colName': 'Name',
+  'updateModal.colDirectory': 'Directory',
+  'updateModal.colStatus': 'Status',
+  'updateModal.selectAllAria': 'Select all unresolved files',
+  'updateModal.statusConflict': 'Conflict',
+  'updateModal.statusOurs': 'Yours',
+  'updateModal.statusTheirs': 'Theirs',
+  'updateModal.acceptYours': 'Accept Yours',
+  'updateModal.acceptTheirs': 'Accept Theirs',
+  'updateModal.mergeWithAgent': 'Merge with Agent…',
+  'updateModal.rightPaneHint': 'Select file(s) to accept one side, or hand remaining conflicts to Agent.',
+  'updateModal.finishMergeBtn': 'Complete merge',
+  'updateModal.continueRebaseBtn': 'Continue rebase',
+  'updateModal.doneCloseBtn': 'Done',
   'updateModal.conflictKeptTitle': 'Conflict state preserved for resolution',
   'updateModal.inProgressTitle': 'An unfinished {op} is already in progress',
   'updateModal.conflictKeptDesc': 'Hand off to an Agent in a new session of this workspace to resolve conflicts, or abort this {op} to restore the previous state.',
   'updateModal.stashConflictTitle': 'Branch updated, but reapplying stashed changes conflicted',
   'updateModal.stashConflictDesc': 'Your branch has already moved to upstream and your stash entry is still preserved. Hand off to an Agent in a new session to resolve the conflicts safely.',
   'updateModal.conflictFilesCount': 'Conflicted files ({n})',
-  'updateModal.previewPrompt': 'Preview prompt for new session',
-  'updateModal.abortBtn': 'Abort {op} & restore',
-  'updateModal.laterBtn': 'Handle later',
-  'updateModal.handoffConflictBtn': 'Hand off conflicts to Agent',
+  'updateModal.previewPrompt': 'Preview prompt for Agent',
+  'updateModal.promptAllResolvedNote': 'No unresolved conflicts remain. Click the primary button below to finish.',
+  'updateModal.abortBtn': 'Abort {op}',
+  'updateModal.laterBtn': 'Close',
+  'updateModal.handoffConflictBtn': 'Merge with Agent…',
   'updatePrompt.conflictIntro': 'Please help resolve the Git {op} conflicts from syncing this branch:',
   'updatePrompt.stashConflictIntro': 'Please help resolve the working-tree conflicts caused by reapplying --autostash after updating this branch:',
   'updatePrompt.dirtyIntro': 'Please help sync this branch with its remote upstream (uncommitted changes blocked fast-forward):',
@@ -1428,15 +1480,23 @@ export const zh: Record<GitWorktreeKey, string> = {
   updateDoneRebase: '已将 {branch} 变基到远程最新',
   updateDoneResetHard: '已将 {branch} 重置为与远程一致',
   updateAbortDone: '已中止{op}并恢复同步前状态',
+  updateResolveDone: '已对 {n} 个文件采用{side}',
+  updateResolveSideOurs: '本地版本 (Yours)',
+  updateResolveSideTheirs: '远程版本 (Theirs)',
   updateAgentPrefilled: '已在本工作区新会话中预填提示词',
   updateAgentInserted: '已将同步提示词插入对话输入框',
   updateAgentCopied: '已将同步提示词复制到剪贴板',
+  'updateModal.titleUpdate': '更新分支',
+  'updateModal.titleConflicts': '冲突',
   'updateModal.titleDiverged': '无法快进更新 · {repo}',
   'updateModal.titleDirty': '未提交改动阻挡更新 · {repo}',
   'updateModal.titleConflict': '{op}存在冲突 · {repo}',
   'updateModal.titleStashConflict': '恢复暂存改动存在冲突 · {repo}',
   'updateModal.opMerge': '合并',
   'updateModal.opRebase': '变基',
+  'updateModal.opStash': '暂存恢复',
+  'updateModal.sectionStrategy': '更新方式',
+  'updateModal.statDirty': '{n} 改动',
   'updateModal.badgeDirty': '{n} 处未提交',
   'updateModal.badgeMerging': 'MERGING · 冲突中',
   'updateModal.badgeRebasing': 'REBASING · 冲突中',
@@ -1444,43 +1504,61 @@ export const zh: Record<GitWorktreeKey, string> = {
   'updateModal.strategyGroupAria': '分支同步策略',
   'updateModal.divergedLead': '远程已拉取完毕，本地与上游存在分叉，请选择同步方式：',
   'updateModal.dirtyLead': '当前分支没有本地分叉提交，可直接快进到 {upstream}，但工作区 {n} 处未提交改动会被覆盖：',
-  'updateModal.optionRebase': '变基到上游（以远程为基线）',
-  'updateModal.optionRebaseDesc': '将本地提交重放到 {upstream} 之上，保持提交历史线性整洁。',
-  'updateModal.optionRebaseDescCount': '将本地 {n} 个提交重放到 {upstream} 之上，保持提交历史线性整洁。',
-  'updateModal.optionMerge': '合并上游',
-  'updateModal.optionMergeDesc': '合并 {upstream} 到当前分支，生成合并提交，不改写已有本地历史。',
-  'updateModal.optionAgent': '交给 Agent 处理',
+  'updateModal.optionRebase': '将当前分支变基到传入更改之上',
+  'updateModal.optionRebaseDesc': '将本地提交重放到 {upstream} 之上。',
+  'updateModal.optionRebaseDescCount': '将本地 {n} 个提交重放到 {upstream} 之上。',
+  'updateModal.optionMerge': '合并传入更改到当前分支',
+  'updateModal.optionMergeDesc': '保留完整本地提交历史，与 {upstream} 生成合并提交。',
+  'updateModal.optionAgent': '交由 Agent 处理',
   'updateModal.optionAgentBadge': '新会话预填',
-  'updateModal.optionAgentDesc': '不直接执行 Git 写入，带完整分支与分叉信息打开本工作区新会话，预填提示词供你确认后发送。',
-  'updateModal.optionDirtyAutostash': '自动暂存改动并快进更新',
-  'updateModal.optionDirtyAutostashDesc': '先将未提交改动暂存，快进更新到远程最新后再自动恢复；若恢复冲突会保留现场交由你或 Agent 处理。',
-  'updateModal.optionDirtyAgentDesc': '打开本工作区新会话并预填提示词，让 Agent 先评估是否提交或暂存当前改动，再完成同步。',
-  'updateModal.autostashLabel': '自动暂存未提交改动（--autostash）',
+  'updateModal.optionAgentDesc': '不写入 Git，带上下文预填提示词供确认后发送。',
+  'updateModal.optionDirtyAutostash': '自动暂存后快进更新',
+  'updateModal.optionDirtyAutostashDesc': '先暂存 {n} 处未提交改动，快进后自动恢复。',
+  'updateModal.optionDirtyAgentDesc': '先由 Agent 审查或提交本地改动后再同步。',
+  'updateModal.autostashLabel': '同步前自动暂存本地改动（--autostash）',
   'updateModal.autostashDirtyHint': '检测到 {n} 处未提交改动：勾选后同步前自动暂存，完成后自动恢复。',
   'updateModal.autostashCleanHint': '同步前自动暂存工作区已跟踪修改，完成后自动恢复（当前工作区干净时无副作用）。',
-  'updateModal.dangerToggle': '危险操作：以远程为准强制重置',
-  'updateModal.resetLossBoth': '本地未推送的 {ahead} 个提交以及工作区 {dirty} 处未提交改动',
+  'updateModal.dangerToggle': '重置分支以匹配远程',
+  'updateModal.resetLossBoth': '本地未推送的 {ahead} 个提交与 {dirty} 处未提交改动',
   'updateModal.resetLossAhead': '本地未推送的 {ahead} 个提交',
   'updateModal.resetLossDirty': '工作区 {dirty} 处未提交改动',
   'updateModal.resetLossGeneric': '本地偏离远程的改动',
   'updateModal.resetWarn': '执行 git reset --hard {upstream} 将永久丢弃{loss}，无法通过常规撤销找回。',
-  'updateModal.resetAck': '我确认放弃本地改动',
-  'updateModal.resetConfirm': '强制重置为远程',
-  'updateModal.submitRebase': '变基到上游',
-  'updateModal.submitMerge': '合并上游',
-  'updateModal.submitAgent': '在新会话预填提示词',
-  'updateModal.submitDirtyAutostash': '暂存并快进更新',
+  'updateModal.resetAck': '确认放弃本地改动',
+  'updateModal.resetConfirm': '强制重置',
+  'updateModal.submitRebase': '变基',
+  'updateModal.submitMerge': '合并',
+  'updateModal.submitAgent': '打开新会话',
+  'updateModal.submitDirtyAutostash': '暂存并更新',
   'updateModal.busy': '执行中…',
+  'updateModal.conflictRemaining': '剩余 {n} 个冲突文件',
+  'updateModal.conflictAllResolved': '全部冲突已解决，等待完成提交',
+  'updateModal.stashAllResolved': '暂存恢复冲突已全部解决',
+  'updateModal.colName': '名称',
+  'updateModal.colDirectory': '目录',
+  'updateModal.colStatus': '状态',
+  'updateModal.selectAllAria': '全选未解决文件',
+  'updateModal.statusConflict': '冲突',
+  'updateModal.statusOurs': '已用本地',
+  'updateModal.statusTheirs': '已用远程',
+  'updateModal.acceptYours': '采用本地 (Yours)',
+  'updateModal.acceptTheirs': '采用远程 (Theirs)',
+  'updateModal.mergeWithAgent': '交给 Agent 合并…',
+  'updateModal.rightPaneHint': '支持勾选文件快速取舍，复杂冲突一键交给 Agent。',
+  'updateModal.finishMergeBtn': '完成合并',
+  'updateModal.continueRebaseBtn': '继续变基',
+  'updateModal.doneCloseBtn': '完成',
   'updateModal.conflictKeptTitle': '已保留冲突现场，等待解决或中止',
   'updateModal.inProgressTitle': '检测到未完成的{op}现场',
   'updateModal.conflictKeptDesc': '可一键带上下文提示词跳转到本工作区新会话交由 Agent 解决冲突，或中止本次{op}以恢复操作前状态。',
   'updateModal.stashConflictTitle': '分支已更新到远程最新，但恢复暂存改动时存在冲突',
   'updateModal.stashConflictDesc': '暂存记录仍安全保留在 Git stash 中，建议一键交给本工作区新会话的 Agent 协助解决冲突。',
   'updateModal.conflictFilesCount': '冲突文件（{n}）',
-  'updateModal.previewPrompt': '预览将预填到新会话的提示词',
-  'updateModal.abortBtn': '中止{op}并恢复',
-  'updateModal.laterBtn': '稍后处理',
-  'updateModal.handoffConflictBtn': '交给 Agent 解决冲突',
+  'updateModal.previewPrompt': '预览预填给 Agent 的提示词',
+  'updateModal.promptAllResolvedNote': '当前已无未解决的冲突文件，可直接点击下方主按钮完成操作。',
+  'updateModal.abortBtn': '中止{op}',
+  'updateModal.laterBtn': '关闭',
+  'updateModal.handoffConflictBtn': '交给 Agent 合并…',
   'updatePrompt.conflictIntro': '请协助解决当前分支同步产生的 Git {op}冲突：',
   'updatePrompt.stashConflictIntro': '请协助解决分支更新后自动恢复暂存改动（--autostash）产生的冲突：',
   'updatePrompt.dirtyIntro': '请协助完成当前分支的远程代码同步（工作区存在未提交改动阻挡快进）：',

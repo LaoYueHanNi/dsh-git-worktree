@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { childProcessExec, type Exec } from '../src/git.ts'
-import { handleUpdate, handleUpdateAbort, type RouteDeps } from '../src/routes.ts'
+import { handleUpdate, handleUpdateAbort, handleUpdateContinue, handleUpdateResolve, type RouteDeps } from '../src/routes.ts'
 
 const cleanup: string[] = []
 afterEach(async () => {
@@ -305,5 +305,113 @@ describe('update recovery & conflict handling with real Git repositories', () =>
 
     const nothingToAbort = await handleUpdateAbort(deps, { repoPath: local })
     expect(nothingToAbort.status).toBe(400)
+
+    const badSide = await handleUpdateResolve(deps, { repoPath: local, files: ['shared.txt'], side: 'both' })
+    expect(badSide.status).toBe(400)
+
+    const traversal = await handleUpdateResolve(deps, { repoPath: local, files: ['../escape.txt'], side: 'ours' })
+    expect(traversal.status).toBe(400)
+
+    const nothingToContinue = await handleUpdateContinue(deps, { repoPath: local })
+    expect(nothingToContinue.status).toBe(400)
+  }, 30_000)
+
+  it('resolves multi-file merge conflicts via Accept Yours / Theirs and completes merge', async () => {
+    const { local, peer, git, deps } = await createRepoPair()
+
+    await writeFile(join(local, 'second.txt'), 'a\nbase\nc\n', 'utf8')
+    await git(local, ['add', 'second.txt'])
+    await git(local, ['commit', '-m', 'add second'])
+    await git(local, ['push', 'origin', 'main'])
+    await git(peer, ['pull', '--ff-only'])
+
+    await writeFile(join(peer, 'shared.txt'), 'line1\nremote-shared\nline3\n', 'utf8')
+    await writeFile(join(peer, 'second.txt'), 'a\nremote-second\nc\n', 'utf8')
+    await git(peer, ['add', 'shared.txt', 'second.txt'])
+    await git(peer, ['commit', '-m', 'peer edits both'])
+    await git(peer, ['push', 'origin', 'main'])
+
+    await writeFile(join(local, 'shared.txt'), 'line1\nlocal-shared\nline3\n', 'utf8')
+    await writeFile(join(local, 'second.txt'), 'a\nlocal-second\nc\n', 'utf8')
+    await git(local, ['add', 'shared.txt', 'second.txt'])
+    await git(local, ['commit', '-m', 'local edits both'])
+
+    await handleUpdate(deps, { repoPath: local })
+    const conflict = await handleUpdate(deps, { repoPath: local, strategy: 'merge', skipFetch: true })
+    expect(conflict.status).toBe(409)
+    expect(conflict.body).toMatchObject({
+      code: 'update_conflict',
+      update: { operation: 'merge', conflictedFiles: ['second.txt', 'shared.txt'] },
+    })
+
+    // Accept Yours (local) for shared.txt — second.txt remains conflicted.
+    const r1 = await handleUpdateResolve(deps, { repoPath: local, files: ['shared.txt'], side: 'ours' })
+    expect(r1).toEqual({
+      status: 200,
+      body: { resolved: ['shared.txt'], side: 'ours', remainingFiles: ['second.txt'], operation: 'merge' },
+    })
+
+    // Continuing while second.txt is still conflicted fails with 409.
+    const earlyContinue = await handleUpdateContinue(deps, { repoPath: local, operation: 'merge' })
+    expect(earlyContinue.status).toBe(409)
+
+    // Accept Theirs (remote) for second.txt — zero conflicts remain.
+    const r2 = await handleUpdateResolve(deps, { repoPath: local, files: ['second.txt'], side: 'theirs' })
+    expect(r2).toEqual({
+      status: 200,
+      body: { resolved: ['second.txt'], side: 'theirs', remainingFiles: [], operation: 'merge' },
+    })
+
+    // Complete merge commit cleanly.
+    const done = await handleUpdateContinue(deps, { repoPath: local, operation: 'merge' })
+    expect(done).toEqual({ status: 200, body: { completed: true, operation: 'merge', branch: 'main' } })
+    expect(await readFile(join(local, 'shared.txt'), 'utf8')).toBe('line1\nlocal-shared\nline3\n')
+    expect(await readFile(join(local, 'second.txt'), 'utf8')).toBe('a\nremote-second\nc\n')
+  }, 30_000)
+
+  it('preserves user-facing Yours/Theirs semantics during rebase and finishes with continue', async () => {
+    const { local, peer, git, deps } = await createRepoPair()
+
+    await writeFile(join(local, 'second.txt'), 'a\nbase\nc\n', 'utf8')
+    await git(local, ['add', 'second.txt'])
+    await git(local, ['commit', '-m', 'add second'])
+    await git(local, ['push', 'origin', 'main'])
+    await git(peer, ['pull', '--ff-only'])
+
+    await writeFile(join(peer, 'shared.txt'), 'line1\nremote-shared\nline3\n', 'utf8')
+    await writeFile(join(peer, 'second.txt'), 'a\nremote-second\nc\n', 'utf8')
+    await git(peer, ['add', 'shared.txt', 'second.txt'])
+    await git(peer, ['commit', '-m', 'peer rebase base'])
+    await git(peer, ['push', 'origin', 'main'])
+
+    await writeFile(join(local, 'shared.txt'), 'line1\nlocal-shared\nline3\n', 'utf8')
+    await writeFile(join(local, 'second.txt'), 'a\nlocal-second\nc\n', 'utf8')
+    await git(local, ['add', 'shared.txt', 'second.txt'])
+    await git(local, ['commit', '-m', 'local replayed commit'])
+
+    await handleUpdate(deps, { repoPath: local })
+    const conflict = await handleUpdate(deps, { repoPath: local, strategy: 'rebase', skipFetch: true })
+    expect(conflict.status).toBe(409)
+    expect(conflict.body).toMatchObject({
+      code: 'update_conflict',
+      update: { operation: 'rebase', conflictedFiles: ['second.txt', 'shared.txt'] },
+    })
+
+    // In rebase, ours = Yours (local) and theirs = Theirs (remote) despite Git's internal inversion.
+    const r1 = await handleUpdateResolve(deps, { repoPath: local, files: ['shared.txt'], side: 'ours' })
+    expect(r1.status).toBe(200)
+    const r2 = await handleUpdateResolve(deps, { repoPath: local, files: ['second.txt'], side: 'theirs' })
+    expect(r2).toEqual({
+      status: 200,
+      body: { resolved: ['second.txt'], side: 'theirs', remainingFiles: [], operation: 'rebase' },
+    })
+
+    const done = await handleUpdateContinue(deps, { repoPath: local, operation: 'rebase' })
+    expect(done).toEqual({ status: 200, body: { completed: true, operation: 'rebase', branch: 'main' } })
+    expect(await readFile(join(local, 'shared.txt'), 'utf8')).toBe('line1\nlocal-shared\nline3\n')
+    expect(await readFile(join(local, 'second.txt'), 'utf8')).toBe('a\nremote-second\nc\n')
+    // Rebase keeps linear history (single parent) on top of origin/main.
+    const parents = (await git(local, ['rev-list', '--parents', '-n', '1', 'HEAD'])).split(' ')
+    expect(parents.length).toBe(2)
   }, 30_000)
 })

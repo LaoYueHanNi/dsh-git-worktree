@@ -116,6 +116,14 @@ export const ROUTE_UPDATE = `${ROUTE_PREFIX}/update`
  * the checked-out worktree and restore the pre-sync state. */
 export const ROUTE_UPDATE_ABORT = `${ROUTE_PREFIX}/update-abort`
 
+/** POST ROUTE_PREFIX/update-resolve — resolve selected conflicted files by
+ * accepting local (Yours) or incoming remote (Theirs) versions and staging them. */
+export const ROUTE_UPDATE_RESOLVE = `${ROUTE_PREFIX}/update-resolve`
+
+/** POST ROUTE_PREFIX/update-continue — complete an in-progress merge or rebase
+ * once all conflicted files have been resolved and staged. */
+export const ROUTE_UPDATE_CONTINUE = `${ROUTE_PREFIX}/update-continue`
+
 /** POST push-plan — resolve the selected branch's push destination. */
 export const ROUTE_PUSH_PLAN = `${ROUTE_PREFIX}/push-plan`
 /** POST push-preview — inspect one explicit destination without pushing. */
@@ -548,6 +556,51 @@ export interface UpdateAbortResult {
   /** The operation that was aborted. */
   operation: UpdateInProgressOp
   /** Current branch after aborting. */
+  branch: string
+}
+
+/** Conflict resolution side in user-facing terms: `ours` = local changes
+ * (Yours), `theirs` = incoming remote changes (Theirs). Rebase flips Git's
+ * internal `--ours`/`--theirs` flags server-side so callers never invert. */
+export type UpdateConflictSide = 'ours' | 'theirs'
+
+/** POST update-resolve request body. */
+export interface UpdateResolveBody {
+  /** Any directory inside the worktree holding the conflicted files. */
+  repoPath: string
+  /** Repo-relative paths of conflicted files to resolve. */
+  files: string[]
+  /** Which side to accept (`ours` = local/Yours, `theirs` = incoming/Theirs). */
+  side: UpdateConflictSide
+}
+
+/** POST update-resolve response body. */
+export interface UpdateResolveResult {
+  /** Files successfully resolved and staged. */
+  resolved: string[]
+  /** Side that was applied. */
+  side: UpdateConflictSide
+  /** Remaining unmerged files in the working tree after this call. */
+  remainingFiles: string[]
+  /** Active sync operation (`merge` or `rebase`), when one is in progress. */
+  operation?: UpdateInProgressOp
+}
+
+/** POST update-continue request body. */
+export interface UpdateContinueBody {
+  /** Any directory inside the worktree holding the resolved merge/rebase. */
+  repoPath: string
+  /** Optional hint of the operation being completed. */
+  operation?: UpdateInProgressOp
+}
+
+/** POST update-continue response body. */
+export interface UpdateContinueResult {
+  /** Always true on 200. */
+  completed: true
+  /** The operation that completed. */
+  operation: UpdateInProgressOp
+  /** Current branch after completing the operation. */
   branch: string
 }
 

@@ -19,9 +19,9 @@ export const fetchHistory = (body: HistoryBody, signal: AbortSignal): Promise<Ca
 export const fetchAuthors = (body: AuthorsBody, signal: AbortSignal): Promise<Call<AuthorList>> => graphRead(ROUTE_AUTHORS, body, signal)
 export const fetchCommit = (repoPath: string, oid: string, signal: AbortSignal): Promise<Call<CommitDetail>> => graphRead(ROUTE_COMMIT, { repoPath, oid }, signal)
 import type {
-  ArmDeferredWorktreeBody, CreateBranchResult, CreateWorktreeResult, DeferredWorktreeActionBody, DeferredWorktreeSnapshot, DeleteBranchResult, EnsureDirectoryResult, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeResult, MergeCleanupResult, PathExistsResult, PrCheckoutBody, PrCheckoutResult, PrContextResult, PrResolveBody, PrResolveResult, PurgeDirectoryResult, RemoveWorktreeResult, RenameBranchResult, RepoStatus, RestoreBranchResult, RouteError, SetSessionDirectoryResult, SwitchResult, UpdateAbortResult, UpdateBody, UpdateFailureDetails, UpdateInProgressOp, UpdateResult, WorktreesAllResult,
+  ArmDeferredWorktreeBody, CreateBranchResult, CreateWorktreeResult, DeferredWorktreeActionBody, DeferredWorktreeSnapshot, DeleteBranchResult, EnsureDirectoryResult, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeResult, MergeCleanupResult, PathExistsResult, PrCheckoutBody, PrCheckoutResult, PrContextResult, PrResolveBody, PrResolveResult, PurgeDirectoryResult, RemoveWorktreeResult, RenameBranchResult, RepoStatus, RestoreBranchResult, RouteError, SetSessionDirectoryResult, SwitchResult, UpdateAbortResult, UpdateBody, UpdateConflictSide, UpdateContinueResult, UpdateFailureDetails, UpdateInProgressOp, UpdateResolveResult, UpdateResult, WorktreesAllResult,
 } from '../wire.ts'
-import { ROUTE_BRANCH, ROUTE_BRANCH_DELETE, ROUTE_BRANCH_RENAME, ROUTE_BRANCH_RESTORE, ROUTE_DEFERRED, ROUTE_DEFERRED_ACTION, ROUTE_DEFERRED_ARM, ROUTE_DEFERRED_EVENTS, ROUTE_ENSURE_DIRECTORY, ROUTE_EXISTS, ROUTE_FETCH, ROUTE_GROUP, ROUTE_HEAD, ROUTE_INSPECT, ROUTE_MERGE_CLEANUP, ROUTE_PR_CHECKOUT, ROUTE_PR_CONTEXT, ROUTE_PR_RESOLVE, ROUTE_PURGE, ROUTE_REMOVE, ROUTE_SESSION_CWD, ROUTE_STATUS, ROUTE_SWITCH, ROUTE_UPDATE, ROUTE_UPDATE_ABORT, ROUTE_WORKTREE, ROUTE_WORKTREES_ALL } from '../wire.ts'
+import { ROUTE_BRANCH, ROUTE_BRANCH_DELETE, ROUTE_BRANCH_RENAME, ROUTE_BRANCH_RESTORE, ROUTE_DEFERRED, ROUTE_DEFERRED_ACTION, ROUTE_DEFERRED_ARM, ROUTE_DEFERRED_EVENTS, ROUTE_ENSURE_DIRECTORY, ROUTE_EXISTS, ROUTE_FETCH, ROUTE_GROUP, ROUTE_HEAD, ROUTE_INSPECT, ROUTE_MERGE_CLEANUP, ROUTE_PR_CHECKOUT, ROUTE_PR_CONTEXT, ROUTE_PR_RESOLVE, ROUTE_PURGE, ROUTE_REMOVE, ROUTE_SESSION_CWD, ROUTE_STATUS, ROUTE_SWITCH, ROUTE_UPDATE, ROUTE_UPDATE_ABORT, ROUTE_UPDATE_CONTINUE, ROUTE_UPDATE_RESOLVE, ROUTE_WORKTREE, ROUTE_WORKTREES_ALL } from '../wire.ts'
 
 /** One route call outcome: the parsed body, or the error envelope text (+ optional structured code). */
 type Call<T> =
@@ -374,6 +374,40 @@ export function requestUpdateAbort(
   operation?: UpdateInProgressOp,
 ): Promise<Call<UpdateAbortResult>> {
   return post<UpdateAbortResult>(ROUTE_UPDATE_ABORT, {
+    repoPath,
+    ...(operation === undefined ? {} : { operation }),
+  })
+}
+
+/**
+ * Resolve selected conflicted files by accepting local (`ours`, Yours) or
+ * incoming remote (`theirs`, Theirs) versions and staging them.
+ * @param repoPath - absolute directory holding the conflicts.
+ * @param files - repo-relative conflicted file paths.
+ * @param side - `ours` (local/Yours) or `theirs` (incoming/Theirs).
+ */
+export function requestUpdateResolve(
+  repoPath: string,
+  files: readonly string[],
+  side: UpdateConflictSide,
+): Promise<Call<UpdateResolveResult>> {
+  return post<UpdateResolveResult>(ROUTE_UPDATE_RESOLVE, {
+    repoPath,
+    files: [...files],
+    side,
+  })
+}
+
+/**
+ * Complete an in-progress merge or rebase after all conflicts are resolved.
+ * @param repoPath - absolute directory holding the resolved merge/rebase.
+ * @param operation - optional operation hint (`merge` or `rebase`).
+ */
+export function requestUpdateContinue(
+  repoPath: string,
+  operation?: UpdateInProgressOp,
+): Promise<Call<UpdateContinueResult>> {
+  return post<UpdateContinueResult>(ROUTE_UPDATE_CONTINUE, {
     repoPath,
     ...(operation === undefined ? {} : { operation }),
   })

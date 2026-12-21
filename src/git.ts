@@ -43,6 +43,8 @@ export interface ExecOptions {
   signal?: AbortSignal
   /** Live run: kill git after this long without a byte of output. */
   idleTimeoutMs?: number
+  /** Extra environment variables layered on top of process.env for this run. */
+  env?: Readonly<Record<string, string>>
 }
 
 /**
@@ -98,13 +100,14 @@ const DEFAULT_MAX_BUFFER = 16 * 1024 * 1024
  * (`LC_MESSAGES=C`, `LANGUAGE=en`) while keeping `LC_CTYPE` intact for UTF-8
  * paths and commit messages; `nonInteractive` additionally prevents credential
  * helpers from hanging on a prompt nobody can answer. */
-export function execEnv(options: Pick<ExecOptions, 'nonInteractive'>): { env: NodeJS.ProcessEnv } {
+export function execEnv(options: Pick<ExecOptions, 'nonInteractive' | 'env'>): { env: NodeJS.ProcessEnv } {
   return {
     env: {
       ...process.env,
       LC_MESSAGES: 'C',
       LANGUAGE: 'en',
       ...(options.nonInteractive ? { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } : {}),
+      ...(options.env ?? {}),
     },
   }
 }
@@ -226,8 +229,13 @@ function liveProcessExec(file: string, args: readonly string[], options: ExecOpt
 }
 
 /** Run one git command; a non-zero exit raises {@link GitError} with stderr. */
-async function git(exec: Exec, cwd: string, args: readonly string[]): Promise<string> {
-  const result = await exec('git', args, { cwd })
+async function git(
+  exec: Exec,
+  cwd: string,
+  args: readonly string[],
+  env?: Readonly<Record<string, string>>,
+): Promise<string> {
+  const result = await exec('git', args, env === undefined ? { cwd } : { cwd, env })
   if (result.code !== 0) throw new GitError(args, result.code, result.stderr)
   return result.stdout
 }
@@ -1134,6 +1142,22 @@ export async function listConflictedFiles(exec: Exec, cwd: string): Promise<stri
   return [...seen].sort((a, b) => a.localeCompare(b))
 }
 
+/** Read the original branch name saved by Git during an in-progress rebase. */
+async function readRebaseHeadBranch(cwd: string): Promise<string | undefined> {
+  const gitDir = await resolveGitDirFromFs(cwd)
+  if (gitDir === undefined) return undefined
+  for (const dir of ['rebase-merge', 'rebase-apply']) {
+    try {
+      const raw = (await readFile(join(gitDir, dir, 'head-name'), 'utf8')).trim()
+      if (raw.startsWith('refs/heads/')) return raw.slice('refs/heads/'.length)
+      if (raw !== '' && raw !== 'detached HEAD') return raw
+    } catch {
+      // Directory does not exist or has no head-name; try next.
+    }
+  }
+  return undefined
+}
+
 /** Snapshot branch, upstream, ahead/behind counts, dirty count, and conflict state. */
 async function inspectUpdateContext(
   exec: Exec,
@@ -1155,8 +1179,17 @@ async function inspectUpdateContext(
     detectInProgressUpdateOp(exec, cwd, pathExists, true),
     listConflictedFiles(exec, cwd),
   ])
-  const branch = branchRaw?.trim() ?? ''
-  const upstreamTrimmed = upstreamRaw?.trim() ?? ''
+  let branch = branchRaw?.trim() ?? ''
+  let upstreamTrimmed = upstreamRaw?.trim() ?? ''
+  if (branch === '' && inProgressOp === 'rebase') {
+    const rebaseBranch = await readRebaseHeadBranch(cwd)
+    if (rebaseBranch !== undefined) {
+      branch = rebaseBranch
+      if (upstreamTrimmed === '' || upstreamTrimmed === '@{u}') {
+        upstreamTrimmed = (await safeGitMaybe(exec, cwd, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', `${branch}@{u}`]))?.trim() ?? ''
+      }
+    }
+  }
   const upstream = upstreamTrimmed === '' || upstreamTrimmed === '@{u}' ? undefined : upstreamTrimmed
   const dirty = statusRaw === undefined
     ? 0
@@ -1253,8 +1286,12 @@ export async function updateBranch(
           ? ['-c', 'core.editor=:', '-c', 'sequence.editor=:', 'rebase', ...(autostash ? ['--autostash'] : []), '@{u}']
           : ['merge', '--ff-only', ...(autostash ? ['--autostash'] : []), '@{u}']
 
+  const nonInteractiveEditorEnv = (strategy === 'merge' || strategy === 'rebase')
+    ? { GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' }
+    : undefined
+
   try {
-    await git(exec, cwd, runArgs)
+    await git(exec, cwd, runArgs, nonInteractiveEditorEnv)
   } catch (error) {
     if (!(error instanceof GitError)) throw error
     const combined = `${error.message}\n${error.stderr}`
@@ -1341,6 +1378,143 @@ export async function abortUpdate(
   await git(exec, cwd, [operation, '--abort'])
   const branch = (await gitMaybe(exec, cwd, ['branch', '--show-current']))?.trim() ?? ''
   return { aborted: true, operation, branch }
+}
+
+/** Read which unmerged index stages (1=base, 2=ours, 3=theirs) exist for one file. */
+async function readUnmergedStages(exec: Exec, cwd: string, file: string): Promise<Set<number>> {
+  const raw = await safeGitMaybe(exec, cwd, ['ls-files', '-u', '--', file])
+  const stages = new Set<number>()
+  if (raw === undefined) return stages
+  for (const line of raw.split(/\r?\n/)) {
+    const match = /^\d+\s+[0-9a-f]+\s+([123])\t/.exec(line)
+    if (match !== null) stages.add(Number(match[1]))
+  }
+  return stages
+}
+
+/**
+ * Resolve selected conflicted files by accepting either local (`ours`, Yours)
+ * or incoming remote (`theirs`, Theirs) versions and staging the result.
+ *
+ * During a `rebase`, Git swaps its own `--ours` (upstream) and `--theirs`
+ * (replayed local commit) meanings; this helper maps user-facing `ours`/`theirs`
+ * to the corresponding Git flag so "Yours" always keeps local work and "Theirs"
+ * always accepts incoming remote changes. Delete/modify conflicts where the
+ * chosen side deleted the file are resolved with `git rm -f -- <file>`.
+ * @param exec - executor seam.
+ * @param cwd - worktree root holding the conflicts.
+ * @param files - repo-relative paths of conflicted files to resolve.
+ * @param side - `ours` (local/Yours) or `theirs` (incoming/Theirs).
+ * @param pathExists - optional fs existence seam for tests.
+ */
+export async function resolveUpdateConflicts(
+  exec: Exec,
+  cwd: string,
+  files: readonly string[],
+  side: 'ours' | 'theirs',
+  pathExists: (path: string) => boolean = existsSync,
+): Promise<{
+  resolved: string[]
+  side: 'ours' | 'theirs'
+  remainingFiles: string[]
+  operation?: UpdateInProgressOp
+}> {
+  const operation = await detectInProgressUpdateOp(exec, cwd, pathExists, true)
+  const currentConflicts = new Set(await listConflictedFiles(exec, cwd))
+  if (currentConflicts.size === 0) {
+    throw new Error('No conflicted files are currently present')
+  }
+  const targets: string[] = []
+  for (const file of files) {
+    const normalized = file.replace(/\\/g, '/')
+    if (!currentConflicts.has(normalized)) {
+      throw new Error(`File "${file}" is not currently conflicted`)
+    }
+    if (!targets.includes(normalized)) targets.push(normalized)
+  }
+  if (targets.length === 0) {
+    throw new Error('At least one conflicted file is required')
+  }
+
+  // Rebase replays local commits on top of upstream, inverting Git's stage 2/3.
+  const gitSide: 'ours' | 'theirs' = operation === 'rebase'
+    ? (side === 'ours' ? 'theirs' : 'ours')
+    : side
+  const targetStage = gitSide === 'ours' ? 2 : 3
+  const checkoutFlag = gitSide === 'ours' ? '--ours' : '--theirs'
+
+  for (const file of targets) {
+    const stages = await readUnmergedStages(exec, cwd, file)
+    if (stages.size > 0 && !stages.has(targetStage)) {
+      await git(exec, cwd, ['rm', '-f', '--', file])
+    } else {
+      await git(exec, cwd, ['checkout', checkoutFlag, '--', file])
+      await git(exec, cwd, ['add', '--', file])
+    }
+  }
+
+  const remainingFiles = await listConflictedFiles(exec, cwd)
+  return {
+    resolved: targets,
+    side,
+    remainingFiles,
+    ...(operation === undefined ? {} : { operation }),
+  }
+}
+
+/**
+ * Complete an in-progress merge (`git commit --no-edit`) or rebase
+ * (`git rebase --continue`) after all conflicted files have been resolved.
+ * Raises {@link UpdateRecoveryError} (`conflict`, HTTP 409) when unresolved
+ * files remain or when a multi-commit rebase hits another conflict.
+ * @param exec - executor seam.
+ * @param cwd - worktree root holding the in-progress operation.
+ * @param expectedOp - optional operation hint; detected operation wins.
+ * @param pathExists - optional fs existence seam for tests.
+ */
+export async function continueUpdate(
+  exec: Exec,
+  cwd: string,
+  expectedOp?: UpdateInProgressOp,
+  pathExists: (path: string) => boolean = existsSync,
+): Promise<{ completed: true; operation: UpdateInProgressOp; branch: string }> {
+  const detected = await detectInProgressUpdateOp(exec, cwd, pathExists, true)
+  const operation = detected ?? expectedOp
+  if (operation === undefined) {
+    throw new Error('No merge or rebase is currently in progress')
+  }
+
+  const pending = await listConflictedFiles(exec, cwd)
+  if (pending.length > 0) {
+    const ctx = await inspectUpdateContext(exec, cwd, pathExists)
+    throw new UpdateRecoveryError(
+      'Unresolved conflicts remain; resolve all conflicted files before continuing.',
+      buildFailureDetails('conflict', ctx, { operation, conflictedFiles: pending }),
+      409,
+    )
+  }
+
+  const args = operation === 'rebase'
+    ? ['-c', 'core.editor=:', '-c', 'sequence.editor=:', 'rebase', '--continue']
+    : ['-c', 'core.editor=:', 'commit', '--no-edit']
+
+  try {
+    await git(exec, cwd, args, { GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' })
+  } catch (error) {
+    if (!(error instanceof GitError)) throw error
+    const ctx = await inspectUpdateContext(exec, cwd, pathExists)
+    if (ctx.inProgressOp !== undefined || ctx.conflictedFiles.length > 0) {
+      throw new UpdateRecoveryError(
+        error.message,
+        buildFailureDetails('conflict', ctx, { operation: ctx.inProgressOp ?? operation }),
+        409,
+      )
+    }
+    throw error
+  }
+
+  const branch = (await gitMaybe(exec, cwd, ['branch', '--show-current']))?.trim() ?? ''
+  return { completed: true, operation, branch }
 }
 
 /** Guard for route inputs: a non-empty absolute directory path. */

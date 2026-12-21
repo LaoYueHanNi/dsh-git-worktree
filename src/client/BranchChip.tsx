@@ -72,8 +72,8 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 // `useSessions`) into the input-left runtime kit.
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import { branchNameIssue, localBranchName } from '../normalize.ts'
-import type { BranchEntry, PushBody, RepoStatus, UpdateFailureDetails, UpdateInProgressOp, UpdateStrategy, WorktreeEntry } from '../wire.ts'
-import { fetchStatus, requestCreateBranch, requestDeleteBranch, requestFetch, requestInspectWorktree, requestMergeCleanupWorktree, requestPush, requestRenameBranch, requestRestoreBranch, requestSwitch, requestUpdate, requestUpdateAbort, requestWorktree, requestWorktreeCutout } from './api.ts'
+import type { BranchEntry, PushBody, RepoStatus, UpdateConflictSide, UpdateFailureDetails, UpdateInProgressOp, UpdateStrategy, WorktreeEntry } from '../wire.ts'
+import { fetchStatus, requestCreateBranch, requestDeleteBranch, requestFetch, requestInspectWorktree, requestMergeCleanupWorktree, requestPush, requestRenameBranch, requestRestoreBranch, requestSwitch, requestUpdate, requestUpdateAbort, requestUpdateContinue, requestUpdateResolve, requestWorktree, requestWorktreeCutout } from './api.ts'
 import { sendReferenceToChat } from './composer-insert.ts'
 import { selectSessionDirectory } from './session-directory.ts'
 import { subscribeCheckedOutBranch } from './head-poll.ts'
@@ -499,6 +499,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     details: UpdateFailureDetails
     error: string | null
     busy: boolean
+    resolvedBySide?: Readonly<Record<string, UpdateConflictSide>>
   } | null>(null)
   const [busy, setBusy] = useState(false)
   /** Inspect facts of the staged worktree removal, keyed to its directory:
@@ -1087,10 +1088,85 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
       setUpdateRecovery(null)
       await refresh()
       noteBranchSync()
-      if (strategy === 'merge') pushToast(t('updateDoneMerge', { branch: result.branch }))
-      else if (strategy === 'rebase') pushToast(t('updateDoneRebase', { branch: result.branch }))
-      else if (strategy === 'reset-hard') pushToast(t('updateDoneResetHard', { branch: result.branch }))
+      if (strategy === 'merge') pushToast(t('updateDoneMerge', { branch: result.branch }), 'success')
+      else if (strategy === 'rebase') pushToast(t('updateDoneRebase', { branch: result.branch }), 'success')
+      else if (strategy === 'reset-hard') pushToast(t('updateDoneResetHard', { branch: result.branch }), 'success')
       else pushToast(result.updated ? t('updateDone', { branch: result.branch }) : t('updateUpToDate'))
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [cwd, noteBranchSync, pushToast, refresh, t])
+
+  const resolveUpdateRecovery = useCallback(async (files: readonly string[], side: UpdateConflictSide) => {
+    if (cwd === undefined || busyRef.current || files.length === 0) return
+    busyRef.current = true
+    setBusy(true)
+    setUpdateRecovery(prev => prev === null ? null : { ...prev, busy: true, error: null })
+    try {
+      const result = await requestUpdateResolve(cwd, files, side)
+      if (currentCwdRef.current !== cwd) return
+      if (!result.ok) {
+        setUpdateRecovery(prev => prev === null ? null : { ...prev, busy: false, error: updateErrorText(result.error) })
+        return
+      }
+      setUpdateRecovery(prev => {
+        if (prev === null) return null
+        const nextResolved: Record<string, UpdateConflictSide> = { ...(prev.resolvedBySide ?? {}) }
+        for (const file of result.resolved) nextResolved[file] = result.side
+        const nextDetails: UpdateFailureDetails = {
+          ...prev.details,
+          ...(result.operation === undefined ? {} : { operation: result.operation }),
+          conflictedFiles: result.remainingFiles,
+        }
+        return {
+          details: nextDetails,
+          error: null,
+          busy: false,
+          resolvedBySide: nextResolved,
+        }
+      })
+      await refresh()
+      noteBranchSync()
+      const sideLabel = side === 'ours' ? t('updateResolveSideOurs') : t('updateResolveSideTheirs')
+      pushToast(t('updateResolveDone', { n: result.resolved.length, side: sideLabel }), 'success')
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [cwd, noteBranchSync, pushToast, refresh, t])
+
+  const continueUpdateRecovery = useCallback(async (operation: UpdateInProgressOp) => {
+    if (cwd === undefined || busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setUpdateRecovery(prev => prev === null ? null : { ...prev, busy: true, error: null })
+    try {
+      const result = await requestUpdateContinue(cwd, operation)
+      if (currentCwdRef.current !== cwd) return
+      if (!result.ok) {
+        if (result.update !== undefined && result.update.kind !== 'no_upstream') {
+          setUpdateRecovery({
+            details: result.update,
+            error: null,
+            busy: false,
+          })
+          await refresh()
+          noteBranchSync()
+          return
+        }
+        setUpdateRecovery(prev => prev === null ? null : { ...prev, busy: false, error: updateErrorText(result.error) })
+        return
+      }
+      setUpdateRecovery(null)
+      await refresh()
+      noteBranchSync()
+      pushToast(
+        result.operation === 'rebase'
+          ? t('updateDoneRebase', { branch: result.branch })
+          : t('updateDoneMerge', { branch: result.branch }),
+        'success',
+      )
     } finally {
       busyRef.current = false
       setBusy(false)
@@ -1643,8 +1719,11 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
           details={updateRecovery.details}
           error={updateRecovery.error}
           busy={updateRecovery.busy}
+          {...(updateRecovery.resolvedBySide === undefined ? {} : { resolvedBySide: updateRecovery.resolvedBySide })}
           t={t}
           onExecute={(strategy, autostash) => { void executeUpdateRecovery(strategy, autostash) }}
+          onResolveFiles={(files, side) => { void resolveUpdateRecovery(files, side) }}
+          onContinue={operation => { void continueUpdateRecovery(operation) }}
           onAbort={operation => { void abortUpdateRecovery(operation) }}
           onHandoffAgent={prompt => { void handoffUpdateToAgent(prompt) }}
           onClose={() => {
