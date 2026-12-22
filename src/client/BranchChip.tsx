@@ -139,7 +139,7 @@ interface StatusState {
   facts: (RepoStatus & { repo: true }) | null
 }
 
-/** One pending confirm dialog. Switches are NOT here — 签出 runs directly
+/** One pending confirm dialog. Switches are NOT here — 检出 runs directly
  * (keep-open, no confirmation step); the confirms left are the ones with
  * real consequences to spell out or inputs to carry. */
 interface ConfirmState {
@@ -585,7 +585,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     // during the blank phase (a cutout or delete confirm) must not survive
     // into it — a keyboard-only send (no outside pointerdown to dismiss it)
     // can start the session while the dialog still floats. (Switches stage
-    // no dialog — 签出 runs directly.)
+    // no dialog — 检出 runs directly.)
     if (!session.blank) {
       setConfirm(null)
     }
@@ -1465,12 +1465,42 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     </>
   ) : undefined
 
+  const isCommitConfirmBase = confirm !== null && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(confirm.branch)
+  const showWorktreeCutoutToggle = confirm !== null
+    && (confirm.kind === 'worktree' || confirm.kind === 'worktree-cutout')
+    && !isCommitConfirmBase
+  const worktreeCutoutLocked = showWorktreeCutoutToggle && confirm.branch === facts.currentBranch
+  const confirmBeforeDraft = showWorktreeCutoutToggle
+    ? (
+        <div className={css.popCheckboxRow}>
+          <Checkbox
+            className={css.popCheckbox}
+            checked={confirm.kind === 'worktree-cutout'}
+            onChange={(checked) => {
+              setConfirm(current => {
+                if (current === null || (current.kind !== 'worktree' && current.kind !== 'worktree-cutout')) return current
+                if (checked) return { ...current, kind: 'worktree-cutout' }
+                const { draft: _dropDraft, ...rest } = current
+                return { ...rest, kind: 'worktree' }
+              })
+            }}
+            disabled={busy || worktreeCutoutLocked}
+            label={t('worktreeCutoutOption')}
+          />
+          {worktreeCutoutLocked && (
+            <p className={css.popCheckboxHint}>{t('worktreeCutoutCurrentHint')}</p>
+          )}
+        </div>
+      )
+    : undefined
+
   const showCarryChangesOption = confirm !== null
     && (confirm.kind === 'worktree-cutout' || (confirm.kind === 'worktree' && existingWorktree === undefined))
   const confirmFooterOption = confirm?.kind === 'remove-worktree' && confirm.branch !== ''
     ? (
         <div className={css.popCheckboxRow}>
           <Checkbox
+            className={css.popCheckbox}
             checked={removeDeleteBranch}
             onChange={setRemoveDeleteBranch}
             disabled={busy}
@@ -1482,6 +1512,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
       ? (
           <div className={css.popCheckboxRow}>
             <Checkbox
+              className={css.popCheckbox}
               checked={confirm.carryChanges === true}
               onChange={(checked) => {
                 setConfirm(current => current !== null && (current.kind === 'worktree' || current.kind === 'worktree-cutout')
@@ -1497,7 +1528,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
       : undefined
 
   /** One confirm bundle shared by the menu flyout and the standalone
-   * dialog (whichever is showing). Switches stage NO dialog — 签出 runs
+   * dialog (whichever is showing). Switches stage NO dialog — 检出 runs
    * directly (keep-open); what remains is the destructive delete and the
    * worktree/cutout dialogs, the latter carrying the editable new-branch
    * name. Remote worktree picks keep the ask line SHORT and name the
@@ -1538,6 +1569,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
                 ? confirm.branch.slice(0, 7)
                 : confirm.branch,
         },
+    ...(confirmBeforeDraft === undefined ? {} : { beforeDraft: confirmBeforeDraft }),
     ...(confirmFooterOption === undefined ? {} : { footerOption: confirmFooterOption }),
     confirmLabel: busy
       ? (confirm.kind === 'delete' ? t('deleteBranchBusy') : confirm.kind === 'remove-worktree' ? t('worktreeRemove.busy') : t('worktreeBusy'))
@@ -1676,7 +1708,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
           // Re-selecting the CURRENT branch is a plain close (worktree
           // creation lives in the row menu now — no mode bit reroutes
           // picks). Any other pick executes DIRECTLY — no confirm dialog on
-          // the switch path (right-click 签出 and Enter are the same stroke,
+          // the switch path (right-click 检出 and Enter are the same stroke,
           // keep-open so the picker stays up) — except a WORKTREE row: the
           // pick hops the session into that worktree directory (the menu
           // closes on success; the session moved).
@@ -1689,7 +1721,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
             doAdoptWorktree(row.path)
             return
           }
-          // 签出, confirmation-free: an in-place `git switch` (remote rows
+          // 检出, confirmation-free: an in-place `git switch` (remote rows
           // dwim their tracking twin), menu stays open.
           void doSwitch(branch, true)
         }}

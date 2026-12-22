@@ -591,4 +591,43 @@ describe('BranchChipDock wave 2A flows', () => {
     shiftToast(first!.seq)
     expect(peekToast()?.text).toContain('postCreateCommandWarning')
   })
+
+  it('lets users toggle cutout mode inside the worktree confirm dialog and locks it for the current branch', async () => {
+    let out = await settle(render)
+
+    // Non-current branch starts in plain worktree mode and can toggle to cutout mode in place.
+    getMenuProps(out).onWorktree('feat/old')
+    out = await settle(render)
+    let toggle = collectElements(getMenuProps(out).confirm?.beforeDraft, el => el.type === 'checkbox')[0]!
+    expect(toggle.props.label).toBe('worktreeCutoutOption')
+    expect(toggle.props.checked).toBe(false)
+    expect(toggle.props.disabled).toBe(false)
+    expect(getMenuProps(out).confirm?.onDraftChange).toBeUndefined()
+
+    ;(toggle.props.onChange as (v: boolean) => void)(true)
+    out = await settle(render)
+    toggle = collectElements(getMenuProps(out).confirm?.beforeDraft, el => el.type === 'checkbox')[0]!
+    expect(toggle.props.checked).toBe(true)
+    expect(getMenuProps(out).confirm?.onDraftChange).toBeTypeOf('function')
+    expect(getMenuProps(out).confirm?.ask).toContain('cutoutFlyAsk')
+
+    vi.mocked(requestWorktreeCutout).mockResolvedValueOnce({
+      ok: true,
+      path: '/repo/.dsh/gitworktree/custom-cut',
+      created: true,
+    })
+    getMenuProps(out).confirm?.onDraftChange?.('feat/custom-cut')
+    out = await settle(render)
+    getMenuProps(out).confirm?.onConfirm()
+    await settle(render)
+    expect(requestWorktreeCutout).toHaveBeenCalledWith('/repo', 'feat/old', 'feat/custom-cut', undefined)
+
+    // Current branch locks cutout mode on with an explanatory hint.
+    getMenuProps(out).onCutWorktree('main')
+    out = await settle(render)
+    const lockedToggle = collectElements(getMenuProps(out).confirm?.beforeDraft, el => el.type === 'checkbox')[0]!
+    expect(lockedToggle.props.checked).toBe(true)
+    expect(lockedToggle.props.disabled).toBe(true)
+    expect(JSON.stringify(getMenuProps(out).confirm?.beforeDraft)).toContain('worktreeCutoutCurrentHint')
+  })
 })

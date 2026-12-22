@@ -58,9 +58,7 @@ export type GitWorktreeKey =
   | 'ctxCheckout'
   | 'ctxHop'
   | 'ctxWorktree'
-  | 'ctxWorktreeCut'
   | 'ctxCreate'
-  | 'ctxCreateCheckout'
   | 'ctxRename'
   | 'ctxDelete'
   | 'ctxCopyName'
@@ -69,7 +67,11 @@ export type GitWorktreeKey =
   | 'renameBranchBusy'
   | 'createFlyAsk'
   | 'createFlyAskFrom'
+  | 'createCheckoutLabel'
+  | 'createBranchConfirm'
   | 'cutoutFlyAsk'
+  | 'worktreeCutoutOption'
+  | 'worktreeCutoutCurrentHint'
   | 'createCheckoutConfirm'
   | 'deleteBranchAsk'
   | 'deleteBranchBusy'
@@ -581,19 +583,21 @@ export const en: Record<GitWorktreeKey, string> = {
   sandboxWinWorktreeNoticeDismiss: 'Do not show again',
   ctxCheckout: 'Check out',
   ctxHop: 'Go to this worktree',
-  ctxWorktree: 'Create worktree',
-  ctxWorktreeCut: 'New branch and worktree',
-  ctxCreate: 'New branch',
-  ctxCreateCheckout: 'New branch and check out',
-  ctxRename: 'Rename branch',
+  ctxWorktree: 'Create worktree…',
+  ctxCreate: 'New branch…',
+  ctxRename: 'Rename…',
   ctxDelete: 'Delete branch',
-  ctxCopyName: 'Copy branch',
+  ctxCopyName: 'Copy branch name',
   ctxCopyPath: 'Copy path',
   renameBranchTitle: 'Rename {branch}',
   renameBranchBusy: 'Renaming…',
   createFlyAsk: 'Enter a new branch name',
   createFlyAskFrom: 'New branch from {branch}',
+  createCheckoutLabel: 'Check out branch',
+  createBranchConfirm: 'Create',
   cutoutFlyAsk: 'Cut a new branch from {branch} into a worktree',
+  worktreeCutoutOption: 'Create a new branch from here',
+  worktreeCutoutCurrentHint: 'Checked out in the main repository; a new branch will be created',
   createCheckoutConfirm: 'Create and check out',
   deleteBranchAsk: 'Delete branch {branch}? Unmerged branches are refused.',
   deleteBranchBusy: 'Deleting…',
@@ -624,7 +628,7 @@ export const en: Record<GitWorktreeKey, string> = {
   'behindTitle.other': '{n} commits behind upstream',
   unpublishedTitle: 'Not pushed — no upstream configured',
   upstreamGoneTitle: 'Upstream {upstream} no longer exists; choose a push destination',
-  ctxPush: 'Push',
+  ctxPush: 'Push…',
   pushTitle: 'Push',
   pushEditTarget: 'Edit target branch',
   pushEditTargetClose: 'Close without applying',
@@ -1104,21 +1108,23 @@ export const zh: Record<GitWorktreeKey, string> = {
   rowMoreActions: '更多操作',
   sandboxWinWorktreeNotice: 'Windows 沙箱模式下，关联工作树内执行 git commit 等写操作可能被拒绝；请切换更高权限/审批模式，或在主仓库终端执行。',
   sandboxWinWorktreeNoticeDismiss: '不再提示',
-  ctxCheckout: '签出',
+  ctxCheckout: '检出',
   ctxHop: '跳到此工作树',
-  ctxWorktree: '创建工作树',
-  ctxWorktreeCut: '新建分支并创建工作树',
-  ctxCreate: '新建',
-  ctxCreateCheckout: '新建并检出',
-  ctxRename: '重命名分支',
+  ctxWorktree: '创建工作树…',
+  ctxCreate: '新建分支…',
+  ctxRename: '重命名…',
   ctxDelete: '删除分支',
-  ctxCopyName: '复制分支',
+  ctxCopyName: '复制分支名',
   ctxCopyPath: '复制路径',
   renameBranchTitle: '重命名 {branch}',
   renameBranchBusy: '重命名中…',
   createFlyAsk: '输入新分支名称',
   createFlyAskFrom: '从 {branch} 新建分支',
+  createCheckoutLabel: '检出分支',
+  createBranchConfirm: '新建',
   cutoutFlyAsk: '从 {branch} 切出新分支并创建工作树',
+  worktreeCutoutOption: '基于此分支切出新分支',
+  worktreeCutoutCurrentHint: '当前分支已在主仓库检出，将切出新分支',
   createCheckoutConfirm: '新建并检出',
   deleteBranchAsk: '是否删除分支 {branch}？未合并的分支会被拒绝。',
   deleteBranchBusy: '删除中…',
@@ -1149,7 +1155,7 @@ export const zh: Record<GitWorktreeKey, string> = {
   'behindTitle.other': '落后上游 {n} 个提交',
   unpublishedTitle: '尚未推送：未配置上游分支',
   upstreamGoneTitle: '上游 {upstream} 已失效，请重新选择推送目标',
-  ctxPush: '推送',
+  ctxPush: '推送…',
   pushTitle: '推送',
   pushEditTarget: '修改目标分支',
   pushEditTargetClose: '关闭且不应用',

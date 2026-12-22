@@ -27,26 +27,24 @@
  * local row because the host hides remote branches that have a local
  * twin), with SEVERAL remotes the full names stay so `origin`/`upstream`
  * become the folder layer beneath the header. Picking a remote row hands
- * the owner the real `<remote>/name` (see pick) — 签出 dwims the tracking
- * twin in place, and the worktree verbs spell the twin-in-worktree ask.
+ * the owner the real `<remote>/name` (see pick) — 检出 dwims the tracking
+ * twin in place, and the worktree verb spells the twin-in-worktree ask.
  * Selection model: a single click SELECTS a row (blue); Enter or the row's
- * RIGHT-CLICK menu executes — 签出 and the worktree hop run DIRECTLY (no
+ * RIGHT-CLICK menu executes — 检出 and the worktree hop run DIRECTLY (no
  * confirmation step; the switch is keep-open, the hop moves the session),
  * while the consequential verbs keep their dialogs (delete's confirm, the
  * create/rename inputs). While a dialog is open, clicking another row
  * re-anchors it (the old one-click pick flow).
  *
  * Rows also speak right-click: a cursor-anchored context menu (the browser's
- * native one is suppressed over rows only). A branch row gets the six-verb
- * set — 签出 (through `pick`, executed DIRECTLY — no confirmation step),
- * 新建 and 新建并检出
- * (the create flyout with the row as the `from` start point, the latter
- * adding `checkout` so `git switch -c <name> <from>`), 重命名分支 and
- * 删除分支 (local rows; a rename flyout prefilled with the current name /
- * the safe-delete confirm), 复制分支 — with each verb degenerating where it
- * has no object (current branch: no 签出, no 删除; canCreate gates the
- * write trio; remote rows: no rename, no delete). A worktree row keeps its
- * launcher set (hop + copy path + remove worktree). The menu is a second
+ * native one is suppressed over rows only). A branch row gets semantic groups
+ * separated by dividers: 检出 / 新建分支… (create flyout with a checkout
+ * checkbox), 创建工作树… (worktree confirm with a cutout toggle), 更新 / 推送…,
+ * 复制分支名 / 发送到对话, and 重命名… / 删除分支 (danger, always last),
+ * with each verb degenerating where it has no object (current branch: no 检出,
+ * no 删除; canCreate gates create/rename/delete; remote rows: no rename, no
+ * delete). A worktree row keeps its launcher set (hop, sync, copy path /
+ * send to chat, merge-cleanup / remove worktree). The menu is a second
  * surface, never
  * a second semantics — it IS the execution channel (the double-click it
  * replaced is gone), alongside Enter for the keyboard.
@@ -91,10 +89,11 @@
  * or under it, every folder starts open — few branches have nothing to hide.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { computeGraphRect } from './graph-layout.ts'
 import {
+  Checkbox,
   IconBranchOutlineRegular,
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
@@ -150,6 +149,8 @@ export interface BranchConfirmFly {
    * archived-sessions facts), each on its own subdued row — the ask states
    * the action, the details state its price. */
   details?: React.ReactNode
+  /** Optional control rendered above the draft input (e.g. cutout mode toggle). */
+  beforeDraft?: React.ReactNode
   /** Optional trailing option rendered below details/input (e.g. checkbox). */
   footerOption?: React.ReactNode
   /** Confirm-button label (progress text while busy). */
@@ -189,6 +190,7 @@ export interface PopConfirmBodyProps {
   targetPath?: string
   subject?: string
   details?: React.ReactNode
+  beforeDraft?: React.ReactNode
   footerOption?: React.ReactNode
   busy: boolean
   draft?: string
@@ -209,6 +211,7 @@ export function PopConfirmBody({
   targetPath,
   subject,
   details,
+  beforeDraft,
   footerOption,
   busy,
   draft,
@@ -239,6 +242,7 @@ export function PopConfirmBody({
         </div>
       )}
       {details !== undefined && <div className={css.popDetails}>{details}</div>}
+      {beforeDraft}
       {onDraftChange !== undefined && (
         <>
           <input
@@ -312,7 +316,7 @@ export interface BranchMenuProps {
    * RIGHT-CLICKED branch: the row menu knows the row element (the dialog
    * anchors at the menu's point), the owner knows the rows (a remote row
    * carries the twin wording). Deliberately NOT routed through `onSelect` —
-   * that path is the plain in-place 签出. */
+   * that path is the plain in-place 检出. */
   onWorktree: (branch: string) => void
   /** Stage the cutout dialog for a RIGHT-CLICKED base branch: the editable
    * new-branch name starts empty and is typed by hand; the base is that
@@ -474,6 +478,21 @@ function FetchGlyph({ size = 16, dashed = true, weight = 1.3 }: { size?: number;
         d="M5 5.9 V11 H10.1"
         stroke="currentColor"
         strokeWidth={weight}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+/** Paper-plane glyph for "Send to chat", visually distinct from the northeast push arrow. */
+function ChatSendGlyph({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M14 2.5 L7.2 9.3 M14 2.5 L9.8 14 L7.2 9.3 L2.5 6.7 L14 2.5 Z"
+        stroke="currentColor"
+        strokeWidth={1.3}
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -780,7 +799,7 @@ export function BranchMenu({
   const latestRows = useRef(rows)
   latestRows.current = rows
   /** Latest checked-out branch for the open-reset effect. The reset must
-   * fire on OPEN only: 签出 is keep-open, so the owner's refresh moves
+   * fire on OPEN only: 检出 is keep-open, so the owner's refresh moves
    * `currentBranch` while the menu stands — keying the effect on it would
    * wipe the search text, the folder state, and any half-typed flyout
    * right after the switch the user meant to follow up on. The seeding
@@ -827,7 +846,7 @@ export function BranchMenu({
   /** Stage a pick: anchor the confirm flyout beside the row (or, when the
    * row menu staged it, AT the menu's point — see ctxPointRef), then hand
    * the branch to the owner. All pick paths — search Enter, keyboard Enter
-   * on a selected row, the row menu's 签出 — funnel through here; only the
+   * on a selected row, the row menu's 检出 — funnel through here; only the
    * row menu's calls carry `fromCtx`. A remote row carries its DISPLAY name
    * through selection and anchors; the owner always receives the real
    * `<remote>/name` action name. */
@@ -938,7 +957,7 @@ export function BranchMenu({
   // chain) starts open while the remote group starts closed, at or under
   // it every group and folder does. Rows and the current branch both come
   // through refs — the effect keys on [open] ALONE so neither a mid-open
-  // refresh nor a keep-open 签出 (which moves currentBranch) resets the
+  // refresh nor a keep-open 检出 (which moves currentBranch) resets the
   // search text and the folders the user has toggled by hand.
   useEffect(() => {
     if (!open) return
@@ -1121,12 +1140,14 @@ export function BranchMenu({
   // The three flyouts (confirm / create / rename) share one placement
   // posture — see useFlyoutPlacement. Only the vertical anchor differs:
   // the confirm centers on the PICKED ROW, the other two on the card.
+  const confirmHasDraft = confirm?.onDraftChange !== undefined
   const flyPos = useFlyoutPlacement(
     confirmOpen && pendingName !== null, flyRef, cardRef, ctxPointRef,
     // The pending row's box, read at place() time (a mid-open re-pick
-    // moves it). Keyed on pendingName below so a re-pick re-places.
+    // moves it). Keyed on pendingName and confirmHasDraft below so a re-pick
+    // or toggling the cutout input re-measures and clamps into the viewport.
     useCallback(() => pendingRef.current?.el.getBoundingClientRect() ?? null, []),
-    [pendingName],
+    [pendingName, confirmHasDraft],
   )
   const createFlyPos = useFlyoutPlacement(creating, createFlyRef, cardRef, ctxPointRef, null, [])
   const renameFlyPos = useFlyoutPlacement(renaming !== null, renameFlyRef, cardRef, ctxPointRef, null, [renaming])
@@ -1194,6 +1215,16 @@ export function BranchMenu({
       setPendingName(null)
     }
   }, [confirmOpen, pendingName])
+
+  // Toggling cutout mode inside an open worktree confirm reveals the branch
+  // name input in place; focus it on the next frame so typing works at once.
+  useEffect(() => {
+    if (!confirmOpen || !confirmHasDraft) return
+    const raf = requestAnimationFrame(() => {
+      flyInputRef.current?.focus()
+    })
+    return () => { cancelAnimationFrame(raf) }
+  }, [confirmOpen, confirmHasDraft])
 
   // Create/rename flyout open → focus the input (typing IS the point —
   // the flyout should be ready for keystrokes the frame it appears). Same
@@ -1475,7 +1506,7 @@ export function BranchMenu({
   /** A row's click behavior: with a dialog open (delete confirm or a
    * worktree pick), clicking a row re-picks it (the flyout re-anchors);
    * without one it just selects (Enter or the row menu executes the
-   * selected row — 签出 directly, no dialog).
+   * selected row — 检出 directly, no dialog).
    * `el` is nullable like {@link pick}'s anchor: a row whose button is
    * already unmounted still selects/picks, it just re-anchors nothing. */
   const rowClick = (el: HTMLButtonElement | null, name: string): void => {
@@ -1489,7 +1520,7 @@ export function BranchMenu({
    * click-select (with confirm-flyout re-anchor while it is open), and the
    * RIGHT-CLICK row menu. Execution lives on two channels: Enter (the
    * keyboard path, see the document keydown handler) and the context menu
-   * (the mouse path — 签出/跳转 funnel through the same `pick` the removed
+   * (the mouse path — 检出/跳转 funnel through the same `pick` the removed
    * double-click used). The context menu only replaces the browser's native
    * one over rows (headers, toolbar, and the search field keep it) and
    * neither selects nor picks on open, so it adds a surface, never a second
@@ -1782,78 +1813,52 @@ export function BranchMenu({
     return { items, count }
   }
 
-  /** The row menu's items — for a BRANCH row, the six-verb set (签出 /
-   * 新建 / 新建并检出 / 重命名分支 / 删除分支 / 复制分支), each degenerating
-   * where it has no object: the current branch drops 签出 AND 删除 (git
-   * refuses a delete of the checked-out branch anyway), worktree mode and
-   * linked-worktree sessions drop the write trio + delete (canCreate — the
-   * gate the removed toolbar plus lived under), remote rows drop 重命名
-   * and 删除 (a remote branch is not ours to rename or delete), and a
-   * LOCKED row drops 签出 and the hop — the owner answers those picks
-   * with the main-checkout toast, so the verb leaves with the refusal.
-   * 签出 and the hop go through `pick` DIRECTLY — no confirmation step (the owner
-   * executes the switch in place, keep-open; a worktree-mode pick stages
-   * the owner's worktree dialog instead). 新建 / 新建并检出 open the
-   * create flyout with the row as the start point (`from`; 新建并检出 adds
-   * `checkout` — `git switch -c <name> <from>` — while 新建 leaves every
-   * checkout untouched), 重命名 the rename flyout, 删除 the owner's
-   * confirm flyout (the safe `git branch -d`). A WORKTREE row keeps its
-   * launcher set (hop + copy path + 删除工作树): its job is hopping, and its
-   * branch is by definition checked out elsewhere — the removal deletes
-   * THAT worktree (git first, archives and unregistration after, branch
-   * kept), staged through the owner's confirm, never run directly, and a
-   * directory holding a running session withholds it. While the session is
-   * BLANK (canWorktree) the two worktree verbs join the set BELOW 新建并
-   * 检出 (isolation reads as the heavier variant of branching) — 创建工作
-   * 树 (the owner stages the reuse/new/remote-twin ask via `onWorktree`;
-   * routing it through `pick` would land on the plain in-place 签出) and
-   * 新建分支并创建工作树 (the owner's cutout dialog, name typed by hand,
-   * cut from THIS row); a started session drops them — its directory is
-   * fixed. Copy is client-only (WYSIWYG display names; a successful write
-   * toasts the shared copied label). 推送, with 更新 (current branch with a
-   * live upstream) directly above it, sits BETWEEN the verbs that check out
-   * / create (签出 … 新建分支并创建工作树) and the ones that rewrite or delete
-   * (重命名分支, 删除分支, 复制分支); on a worktree row the pair follows the
-   * hop. The menu opens NEITHER select NOR pick — it launches, never
-   * re-semantics. */
-  const ctxItems: { id: string; label: string; icon: React.ReactNode; disabled?: boolean; danger?: boolean; title?: string; run: () => void }[] = []
+  /** The row context menu items, arranged in semantic groups separated by
+   * dividers (empty groups collapse automatically):
+   *   Branch row:
+   *     1. Check out / New branch… (checkout toggle lives inside the flyout)
+   *     2. Create worktree… (blank sessions only; cutout toggle lives inside the flyout)
+   *     3. Update / Push…
+   *     4. Copy branch name / Send to chat
+   *     5. Rename… / Delete branch (danger, always last)
+   *   Worktree row:
+   *     1. Go to this worktree
+   *     2. Update / Push…
+   *     3. Copy path / Send to chat
+   *     4. Merge into current & clean up / Remove worktree (danger, always last) */
+  type CtxMenuItem = { id: string; label: string; icon: React.ReactNode; disabled?: boolean; danger?: boolean; title?: string; run: () => void }
+  const ctxGroups: CtxMenuItem[][] = []
   if (ctx !== null) {
     const { row, name, x, y } = ctx
     const isWorktree = row?.kind === 'worktree'
-    // The two EXECUTION verbs (签出 and 跳到此工作树) are withheld from the
-    // CURRENT branch: git refuses a second checkout of a branch that is
-    // already out, so the verb would be a guaranteed dead end there. Every
-    // other row is actionable by construction (the owner never sends a
-    // branch this directory must refuse — see the component doc).
     const executable = name !== currentBranch
-    // Every verb that can stage a second-level flyout records where the
-    // menu stood FIRST (setCtx below clears the menu state): the flyout
-    // then replaces it in place instead of anchoring to the card.
     const markPoint = (): void => { ctxPointRef.current = { x, y } }
     const syncVerbs = row === null ? [] : syncActions(row, currentBranch)
-    // The remote-facing pair, 更新 above 推送, is placed by `addSync` below:
-    // after the verbs that create or check out, ahead of the ones that rewrite
-    // or delete.
-    const addSync = (): void => {
+    const buildSyncGroup = (): CtxMenuItem[] => {
+      const group: CtxMenuItem[] = []
       if (syncVerbs.includes('update')) {
-        ctxItems.push({ id: 'update', label: t('menuUpdate'), icon: <FetchGlyph size={14} dashed={false} />,
-          run: () => { setCtx(null); onUpdate() } })
+        group.push({
+          id: 'update',
+          label: t('menuUpdate'),
+          icon: <FetchGlyph size={14} dashed={false} />,
+          run: () => { setCtx(null); onUpdate() },
+        })
       }
-      if (!syncVerbs.includes('push')) return
-      ctxItems.push({
-        id: 'push',
-        label: t('ctxPush'),
-        icon: <IconRightUpOutlineRegular size={14} />,
-        // The push window replaces the whole menu: there is no flyout to
-        // anchor, so nothing is staged here.
-        run: () => {
-          confirmRef.current?.onCancel()
-          setCreating(false)
-          setRenaming(null)
-          setCtx(null)
-          onPush(name)
-        },
-      })
+      if (syncVerbs.includes('push')) {
+        group.push({
+          id: 'push',
+          label: t('ctxPush'),
+          icon: <IconRightUpOutlineRegular size={14} />,
+          run: () => {
+            confirmRef.current?.onCancel()
+            setCreating(false)
+            setRenaming(null)
+            setCtx(null)
+            onPush(name)
+          },
+        })
+      }
+      return group
     }
     const openCreate = (checkout: boolean): void => {
       confirmRef.current?.onCancel()
@@ -1866,8 +1871,9 @@ export function BranchMenu({
       setCreating(true)
     }
     if (isWorktree) {
+      const primaryGroup: CtxMenuItem[] = []
       if (executable) {
-        ctxItems.push({
+        primaryGroup.push({
           id: 'hop',
           label: t('ctxHop'),
           icon: <IconRightUpOutlineRegular size={14} />,
@@ -1879,44 +1885,40 @@ export function BranchMenu({
           },
         })
       }
-      addSync()
-      ctxItems.push({
-        id: 'copy',
-        label: t('ctxCopyPath'),
-        icon: <IconCopyOutlineRegular size={14} />,
-        run: () => {
-          setCtx(null)
-          const text = row?.path !== undefined ? row.path : name
-          void writeClipboard(text).then((ok) => {
-            if (!ok) return
-            if (hasGlobalToastHost()) emitToast(t('hover.copied'), 'success')
-            else setCopiedSeq(Date.now())
-          })
+      const syncGroup = buildSyncGroup()
+      const utilityGroup: CtxMenuItem[] = [
+        {
+          id: 'copy',
+          label: t('ctxCopyPath'),
+          icon: <IconCopyOutlineRegular size={14} />,
+          run: () => {
+            setCtx(null)
+            const text = row?.path !== undefined ? row.path : name
+            void writeClipboard(text).then((ok) => {
+              if (!ok) return
+              if (hasGlobalToastHost()) emitToast(t('hover.copied'), 'success')
+              else setCopiedSeq(Date.now())
+            })
+          },
         },
-      })
-      ctxItems.push({
-        id: 'send-to-chat',
-        label: t('ctxSendToChat'),
-        icon: <IconRightUpOutlineRegular size={14} />,
-        run: () => {
-          setCtx(null)
-          void sendReferenceToChat(formatBranchChatRef(name)).then((outcome) => {
-            if (outcome === 'inserted') emitToast(t('sentToChat'), 'success')
-            else if (outcome === 'copied') emitToast(t('copiedRefForChat'), 'success')
-          })
+        {
+          id: 'send-to-chat',
+          label: t('ctxSendToChat'),
+          icon: <ChatSendGlyph size={14} />,
+          run: () => {
+            setCtx(null)
+            void sendReferenceToChat(formatBranchChatRef(name)).then((outcome) => {
+              if (outcome === 'inserted') emitToast(t('sentToChat'), 'success')
+              else if (outcome === 'copied') emitToast(t('copiedRefForChat'), 'success')
+            })
+          },
         },
-      })
-      // The destructive verb rides LAST (the branch rows put 删除分支 at the
-      // bottom of their write block too): hop and copy are free, removal is
-      // the one item that costs. It stages the owner's confirm — never runs
-      // directly. A RUNNING session in the directory withholds the item (the
-      // manager dialog's rule), the reason on hover; the MAIN checkout's row
-      // (a linked-worktree session's way back home) withholds it entirely —
-      // git refuses `worktree remove` on the main working tree.
+      ]
+      const maintenanceGroup: CtxMenuItem[] = []
       if (row?.path !== undefined && row.mainWorktree !== true) {
         const blocked = worktreeRemovalBlocked(row.path)
         if (!inWorktree && onMergeCleanup !== undefined) {
-          ctxItems.push({
+          maintenanceGroup.push({
             id: 'merge-cleanup',
             label: t('ctxMergeCleanup'),
             icon: <IconBranchOutlineRegular size={14} />,
@@ -1930,7 +1932,7 @@ export function BranchMenu({
             },
           })
         }
-        ctxItems.push({
+        maintenanceGroup.push({
           id: 'remove-worktree',
           label: t('worktreeRemove.menu'),
           icon: <IconTrashOutlineRegular size={14} />,
@@ -1945,9 +1947,11 @@ export function BranchMenu({
           },
         })
       }
+      ctxGroups.push(primaryGroup, syncGroup, utilityGroup, maintenanceGroup)
     } else {
+      const primaryGroup: CtxMenuItem[] = []
       if (executable) {
-        ctxItems.push({
+        primaryGroup.push({
           id: 'checkout',
           label: t('ctxCheckout'),
           icon: <IconBranchOutlineRegular size={14} />,
@@ -1960,127 +1964,94 @@ export function BranchMenu({
         })
       }
       if (canCreate) {
-        ctxItems.push({
+        primaryGroup.push({
           id: 'create',
           label: t('ctxCreate'),
           icon: <IconPlusOutlineRegular size={14} />,
-          run: () => { openCreate(false) },
-        })
-        ctxItems.push({
-          id: 'create-checkout',
-          label: t('ctxCreateCheckout'),
-          icon: <IconBranchOutlineRegular size={14} />,
           run: () => { openCreate(true) },
         })
       }
-      // Worktree verbs ride only while the session is BLANK (canWorktree):
-      // a started session's directory is fixed, so isolating from here is
-      // meaningless. They sit BELOW 新建并检出 (isolation reads as the
-      // heavier variant of branching). 创建工作树 stages the owner's
-      // reuse/new/remote-twin confirm directly — routing it through `pick`
-      // would land on the plain in-place 签出. The cut verb stages the
-      // owner's cutout dialog with the new branch name typed BY HAND, and
-      // is offered on the CURRENT branch too — the plain add would refuse
-      // there (the branch is checked out right here), the cut is exactly
-      // the isolated-worktree move.
+      const worktreeGroup: CtxMenuItem[] = []
       if (canWorktree) {
-        if (name !== currentBranch) {
-          ctxItems.push({
-            id: 'worktree',
-            label: t('ctxWorktree'),
-            icon: <IconProjectAddOutlineRegular size={14} />,
-            run: () => {
-              markPoint()
-              setCtx(null)
-              setSelected(name)
-              stagePending(buttonOf(name), name)
-              onWorktree(name)
-            },
-          })
-        }
-        ctxItems.push({
-          id: 'worktree-cut',
-          label: t('ctxWorktreeCut'),
-          icon: <IconBranchOutlineRegular size={14} />,
+        worktreeGroup.push({
+          id: 'worktree',
+          label: t('ctxWorktree'),
+          icon: <IconProjectAddOutlineRegular size={14} />,
           run: () => {
             markPoint()
             setCtx(null)
+            setSelected(name)
             stagePending(buttonOf(name), name)
-            onCutWorktree(name)
+            if (name === currentBranch) onCutWorktree(name)
+            else onWorktree(name)
           },
         })
       }
-      // Update and push need no checkout and rewrite nothing locally, so they
-      // close the "go there / branch from here" verbs and open the
-      // rename/delete block.
-      addSync()
-      if (canCreate) {
-        if (row?.kind !== 'remote') {
-          ctxItems.push({
-            id: 'rename',
-            label: t('ctxRename'),
-            icon: <IconEditOutlineRegular size={14} />,
+      const syncGroup = buildSyncGroup()
+      const utilityGroup: CtxMenuItem[] = [
+        {
+          id: 'copy',
+          label: t('ctxCopyName'),
+          icon: <IconCopyOutlineRegular size={14} />,
+          run: () => {
+            setCtx(null)
+            void writeClipboard(name).then((ok) => {
+              if (!ok) return
+              if (hasGlobalToastHost()) emitToast(t('hover.copied'), 'success')
+              else setCopiedSeq(Date.now())
+            })
+          },
+        },
+        {
+          id: 'send-to-chat',
+          label: t('ctxSendToChat'),
+          icon: <ChatSendGlyph size={14} />,
+          run: () => {
+            setCtx(null)
+            void sendReferenceToChat(formatBranchChatRef(name)).then((outcome) => {
+              if (outcome === 'inserted') emitToast(t('sentToChat'), 'success')
+              else if (outcome === 'copied') emitToast(t('copiedRefForChat'), 'success')
+            })
+          },
+        },
+      ]
+      const maintenanceGroup: CtxMenuItem[] = []
+      if (canCreate && row?.kind !== 'remote') {
+        maintenanceGroup.push({
+          id: 'rename',
+          label: t('ctxRename'),
+          icon: <IconEditOutlineRegular size={14} />,
+          run: () => {
+            confirmRef.current?.onCancel()
+            markPoint()
+            setCtx(null)
+            setCreating(false)
+            setDraft('')
+            setCreateBase(undefined)
+            setCreateCheckout(false)
+            setRenaming({ name, draft: name })
+          },
+        })
+        if (name !== currentBranch) {
+          maintenanceGroup.push({
+            id: 'delete',
+            label: t('ctxDelete'),
+            icon: <IconTrashOutlineRegular size={14} />,
+            danger: true,
             run: () => {
               confirmRef.current?.onCancel()
               markPoint()
               setCtx(null)
-              setCreating(false)
-              setDraft('')
-              setCreateBase(undefined)
-              setCreateCheckout(false)
-              setRenaming({ name, draft: name })
+              stagePending(buttonOf(name), name)
+              onDelete(name)
             },
           })
-          // Delete skips the CURRENT branch outright — the item is not even
-          // offered (git refuses to delete the checked-out branch, so it
-          // would be a guaranteed dead end). The SAFE `-d` form sits behind
-          // the owner's confirm flyout — a menu click must never discard
-          // commits. Rename of the current branch STAYS: `git branch -m`
-          // follows the HEAD ref legally.
-          if (name !== currentBranch) {
-            ctxItems.push({
-              id: 'delete',
-              label: t('ctxDelete'),
-              icon: <IconTrashOutlineRegular size={14} />,
-              danger: true,
-              run: () => {
-                confirmRef.current?.onCancel()
-                markPoint()
-                setCtx(null)
-                stagePending(buttonOf(name), name)
-                onDelete(name)
-              },
-            })
-          }
         }
       }
-      ctxItems.push({
-        id: 'copy',
-        label: t('ctxCopyName'),
-        icon: <IconCopyOutlineRegular size={14} />,
-        run: () => {
-          setCtx(null)
-          void writeClipboard(name).then((ok) => {
-            if (!ok) return
-            if (hasGlobalToastHost()) emitToast(t('hover.copied'), 'success')
-            else setCopiedSeq(Date.now())
-          })
-        },
-      })
-      ctxItems.push({
-        id: 'send-to-chat',
-        label: t('ctxSendToChat'),
-        icon: <IconRightUpOutlineRegular size={14} />,
-        run: () => {
-          setCtx(null)
-          void sendReferenceToChat(formatBranchChatRef(name)).then((outcome) => {
-            if (outcome === 'inserted') emitToast(t('sentToChat'), 'success')
-            else if (outcome === 'copied') emitToast(t('copiedRefForChat'), 'success')
-          })
-        },
-      })
+      ctxGroups.push(primaryGroup, worktreeGroup, syncGroup, utilityGroup, maintenanceGroup)
     }
   }
+  const visibleCtxGroups = ctxGroups.filter(group => group.length > 0)
 
   /** The create flyout's ask line. The base branch is the whole difference
    * between "new branch" and "new branch from THAT row" — the row that was
@@ -2340,7 +2311,7 @@ export function BranchMenu({
                       ctxPointRef.current = point ?? null
                       setDraft('')
                       setCreateBase(oid)
-                      setCreateCheckout(false)
+                      setCreateCheckout(true)
                       setCreating(true)
                     },
                   }
@@ -2422,6 +2393,15 @@ export function BranchMenu({
           {showCreateHint && (
             <p className={css.menuCreateHintBad} role="status">{createHint}</p>
           )}
+          <div className={css.popCheckboxRow}>
+            <Checkbox
+              className={css.popCheckbox}
+              checked={createCheckout}
+              onChange={setCreateCheckout}
+              disabled={busy}
+              label={t('createCheckoutLabel')}
+            />
+          </div>
           <div className={css.popActions}>
             <button
               type="button"
@@ -2435,7 +2415,7 @@ export function BranchMenu({
               disabled={!createValid || busy}
               onClick={commitCreate}
             >
-              {busy ? t('createBranchBusy') : createCheckout ? t('createCheckoutConfirm') : t('actionConfirm')}
+              {busy ? t('createBranchBusy') : createCheckout ? t('createCheckoutConfirm') : t('createBranchConfirm')}
             </button>
           </div>
         </div>,
@@ -2499,19 +2479,24 @@ export function BranchMenu({
             * only mouse path to every verb in it. Naming the target is what
             * keeps "delete branch" from being a guess. */}
           <div className={css.ctxHeader} title={ctx.name}>{ctx.name}</div>
-          {ctxItems.map(item => (
-            <button
-              key={item.id}
-              type="button"
-              role="menuitem"
-              className={item.danger === true ? `${css.ctxItem} ${css.ctxItemDanger}` : css.ctxItem}
-              disabled={busy || item.disabled}
-              title={item.title}
-              onClick={item.run}
-            >
-              {item.icon}
-              <span className={css.ctxItemLabel}>{item.label}</span>
-            </button>
+          {visibleCtxGroups.map((group, groupIndex) => (
+            <Fragment key={group[0]?.id ?? groupIndex}>
+              {groupIndex > 0 && <div className={css.ctxSep} role="separator" />}
+              {group.map(item => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitem"
+                  className={item.danger === true ? `${css.ctxItem} ${css.ctxItemDanger}` : css.ctxItem}
+                  disabled={busy || item.disabled}
+                  title={item.title}
+                  onClick={item.run}
+                >
+                  {item.icon}
+                  <span className={css.ctxItemLabel}>{item.label}</span>
+                </button>
+              ))}
+            </Fragment>
           ))}
         </div>,
         document.body,

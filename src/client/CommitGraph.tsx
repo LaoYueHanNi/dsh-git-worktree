@@ -7,7 +7,6 @@ import {
   IconPanelLeftOutlineRegular,
   IconProjectAddOutlineRegular,
   IconRefreshOutlineRegular,
-  IconRightUpOutlineRegular,
   writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
@@ -523,7 +522,15 @@ export function CommitGraph({
           </button>
         )}
         <button type="button" role="menuitem" className={css.ctxItem} onClick={() => sendCommitToChat(commitCtx.commit)}>
-          <IconRightUpOutlineRegular size={14} />
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path
+              d="M14 2.5 L7.2 9.3 M14 2.5 L9.8 14 L7.2 9.3 L2.5 6.7 L14 2.5 Z"
+              stroke="currentColor"
+              strokeWidth={1.3}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
           <span>{t('graphSendToChat')}</span>
         </button>
       </div>,

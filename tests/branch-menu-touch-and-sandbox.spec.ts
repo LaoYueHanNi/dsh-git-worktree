@@ -134,6 +134,7 @@ vi.mock('react-dom', () => ({
 }))
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+  Checkbox: (props: Record<string, unknown>) => React.createElement('input', { type: 'checkbox', ...props }),
   IconBranchOutlineRegular: () => null,
   IconCheckOutlineRegular: () => null,
   IconChevronDownOutlineRegular: () => null,
@@ -347,9 +348,19 @@ describe('BranchMenu trailing more button & Windows sandbox notice', () => {
     const ctxMenus = findAll(opened, el => el.props.role === 'menu' && el.props['aria-label'] === 'feat/demo')
     expect(ctxMenus).toHaveLength(1)
     const itemLabels = findAll(ctxMenus[0], el => el.type === 'button' && el.props.role === 'menuitem').map(textOf)
-    expect(itemLabels).toContain(zh.ctxCheckout)
-    expect(itemLabels).toContain(zh.ctxWorktree)
-    expect(itemLabels).toContain(zh.ctxWorktreeCut)
+    expect(itemLabels).toEqual([
+      zh.ctxCheckout,
+      zh.ctxCreate,
+      zh.ctxWorktree,
+      zh.ctxPush,
+      zh.ctxCopyName,
+      zh.ctxSendToChat,
+      zh.ctxRename,
+      zh.ctxDelete,
+    ])
+    // Semantic groups are separated by dividers and destructive Delete sits last.
+    const separators = findAll(ctxMenus[0], el => el.props.role === 'separator')
+    expect(separators).toHaveLength(4)
 
     // Clicking the same row's more button again closes the menu.
     const featMoreAgain = findAll(opened, el => el.type === 'button' && el.props['data-branch-more'] === 'feat/demo')[0]!
@@ -358,7 +369,73 @@ describe('BranchMenu trailing more button & Windows sandbox notice', () => {
     expect(findAll(closed, el => el.props.role === 'menu' && el.props['aria-label'] === 'feat/demo')).toHaveLength(0)
   })
 
-  it('hides worktree creation verbs in the more-button menu when the session has already started', () => {
+  it('merges New branch and checkout toggle into the create flyout with checkout checked by default', () => {
+    const onCreate = vi.fn()
+    const props = makeProps({ onCreate })
+    const tree = hooks.flush(() => BranchMenu(props))
+    const featMore = findAll(tree, el => el.type === 'button' && el.props['data-branch-more'] === 'feat/demo')[0]!
+    ;(featMore.props.onClick as (ev: unknown) => void)({
+      stopPropagation: vi.fn(),
+      currentTarget: { getBoundingClientRect: () => ({ left: 260, top: 320, right: 284, bottom: 344, width: 24, height: 24 }) },
+    })
+
+    const opened = hooks.flush(() => BranchMenu(props))
+    const ctxMenu = findAll(opened, el => el.props.role === 'menu' && el.props['aria-label'] === 'feat/demo')[0]!
+    const createBtn = findAll(ctxMenu, el => el.type === 'button' && textOf(el) === zh.ctxCreate)[0]!
+    ;(createBtn.props.onClick as () => void)()
+
+    let dialogTree = hooks.flush(() => BranchMenu(props))
+    const createDialog = () => findAll(dialogTree, el => el.props.role === 'dialog')[0]!
+    const nameInput = findAll(createDialog(), el => el.type === 'input' && el.props.type === 'text')[0]!
+    ;(nameInput.props.onChange as (ev: { target: { value: string } }) => void)({ target: { value: 'feat/next' } })
+    dialogTree = hooks.flush(() => BranchMenu(props))
+
+    // Checkout checkbox defaults to true and primary button shows "新建并检出".
+    let checkbox = findAll(createDialog(), el => el.props.label === zh.createCheckoutLabel)[0]!
+    expect(checkbox.props.checked).toBe(true)
+    expect(findAll(createDialog(), el => el.type === 'button').map(textOf)).toContain(zh.createCheckoutConfirm)
+
+    // Unchecking switches confirm label to "新建" and passes checkout=false.
+    ;(checkbox.props.onChange as (checked: boolean) => void)(false)
+    dialogTree = hooks.flush(() => BranchMenu(props))
+    checkbox = findAll(createDialog(), el => el.props.label === zh.createCheckoutLabel)[0]!
+    expect(checkbox.props.checked).toBe(false)
+    const submitBtn = findAll(createDialog(), el => el.type === 'button' && textOf(el) === zh.createBranchConfirm)[0]!
+    ;(submitBtn.props.onClick as () => void)()
+    expect(onCreate).toHaveBeenCalledWith('feat/next', 'feat/demo', false, expect.any(Function))
+  })
+
+  it('routes unified Create worktree verb to onWorktree for non-current branch and onCutWorktree for current branch', () => {
+    const onWorktree = vi.fn()
+    const onCutWorktree = vi.fn()
+    const props = makeProps({ canWorktree: true, onWorktree, onCutWorktree })
+
+    let tree = hooks.flush(() => BranchMenu(props))
+    const featMore = findAll(tree, el => el.type === 'button' && el.props['data-branch-more'] === 'feat/demo')[0]!
+    ;(featMore.props.onClick as (ev: unknown) => void)({
+      stopPropagation: vi.fn(),
+      currentTarget: { getBoundingClientRect: () => ({ left: 260, top: 320, right: 284, bottom: 344, width: 24, height: 24 }) },
+    })
+    tree = hooks.flush(() => BranchMenu(props))
+    const featMenu = findAll(tree, el => el.props.role === 'menu' && el.props['aria-label'] === 'feat/demo')[0]!
+    const featWtBtn = findAll(featMenu, el => el.type === 'button' && textOf(el) === zh.ctxWorktree)[0]!
+    ;(featWtBtn.props.onClick as () => void)()
+    expect(onWorktree).toHaveBeenCalledWith('feat/demo')
+
+    tree = hooks.flush(() => BranchMenu(props))
+    const mainMore = findAll(tree, el => el.type === 'button' && el.props['data-branch-more'] === 'main')[0]!
+    ;(mainMore.props.onClick as (ev: unknown) => void)({
+      stopPropagation: vi.fn(),
+      currentTarget: { getBoundingClientRect: () => ({ left: 260, top: 300, right: 284, bottom: 324, width: 24, height: 24 }) },
+    })
+    tree = hooks.flush(() => BranchMenu(props))
+    const mainMenu = findAll(tree, el => el.props.role === 'menu' && el.props['aria-label'] === 'main')[0]!
+    const mainWtBtn = findAll(mainMenu, el => el.type === 'button' && textOf(el) === zh.ctxWorktree)[0]!
+    ;(mainWtBtn.props.onClick as () => void)()
+    expect(onCutWorktree).toHaveBeenCalledWith('main')
+  })
+
+  it('hides worktree creation verb in the more-button menu when the session has already started', () => {
     const props = makeProps({ canWorktree: false })
     const tree = hooks.flush(() => BranchMenu(props))
     const featMore = findAll(tree, el => el.type === 'button' && el.props['data-branch-more'] === 'feat/demo')[0]!
@@ -373,6 +450,5 @@ describe('BranchMenu trailing more button & Windows sandbox notice', () => {
     const itemLabels = findAll(ctxMenu, el => el.type === 'button' && el.props.role === 'menuitem').map(textOf)
     expect(itemLabels).toContain(zh.ctxCheckout)
     expect(itemLabels).not.toContain(zh.ctxWorktree)
-    expect(itemLabels).not.toContain(zh.ctxWorktreeCut)
   })
 })
