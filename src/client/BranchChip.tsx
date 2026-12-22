@@ -72,12 +72,13 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 // `useSessions`) into the input-left runtime kit.
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import { branchNameIssue, localBranchName } from '../normalize.ts'
-import type { BranchEntry, PushBody, RepoStatus, UpdateConflictSide, UpdateFailureDetails, UpdateInProgressOp, UpdateStrategy, WorktreeEntry } from '../wire.ts'
-import { fetchStatus, requestCreateBranch, requestDeleteBranch, requestFetch, requestInspectWorktree, requestMergeCleanupWorktree, requestPush, requestRenameBranch, requestRestoreBranch, requestSwitch, requestUpdate, requestUpdateAbort, requestUpdateContinue, requestUpdateResolve, requestWorktree, requestWorktreeCutout } from './api.ts'
+import type { BranchEntry, BranchIntegrateMode, CheckoutFailureDetails, PushBody, RepoStatus, UpdateConflictSide, UpdateFailureDetails, UpdateInProgressOp, UpdateStrategy, WorktreeEntry } from '../wire.ts'
+import { fetchStatus, requestCreateBranch, requestDeleteBranch, requestFetch, requestInspectWorktree, requestIntegrateBranch, requestMergeCleanupWorktree, requestPush, requestRenameBranch, requestRestoreBranch, requestSwitch, requestUpdate, requestUpdateAbort, requestUpdateContinue, requestUpdateResolve, requestWorktree, requestWorktreeCutout } from './api.ts'
 import { sendReferenceToChat } from './composer-insert.ts'
 import { selectSessionDirectory } from './session-directory.ts'
 import { subscribeCheckedOutBranch } from './head-poll.ts'
 import { PushDialog } from './PushDialog.tsx'
+import { SmartCheckoutModal } from './SmartCheckoutModal.tsx'
 import { UpdateSyncModal } from './UpdateSyncModal.tsx'
 import { forgetAuthors } from './author-cache.ts'
 import { BranchMenu, PopConfirmBody, type BranchConfirmFly, type BranchRow } from './BranchMenu.tsx'
@@ -501,6 +502,11 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     busy: boolean
     resolvedBySide?: Readonly<Record<string, UpdateConflictSide>>
   } | null>(null)
+  const [smartCheckout, setSmartCheckout] = useState<{
+    details: CheckoutFailureDetails
+    error: string | null
+    busy: boolean
+  } | null>(null)
   const [busy, setBusy] = useState(false)
   /** Inspect facts of the staged worktree removal, keyed to its directory:
    * a confirm staged for one path never shows another's facts, and a restage
@@ -560,6 +566,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     setPushBranch(null)
     setPushResume(undefined)
     setUpdateRecovery(null)
+    setSmartCheckout(null)
     setMenuOpen(false)
   }, [cwd])
 
@@ -674,14 +681,144 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     onSettled?.()
   }, [blocked, showError])
 
-  /** In-place switch flow: POST /switch, then refetch the status. */
-  const doSwitch = useCallback((branch: string, keepOpen = false) => runGuarded(async () => {
-    if (cwd === undefined) return 'no session directory'
+  /** In-place switch flow: POST /switch (plain `normal` first); if uncommitted
+   * changes block the checkout, opens {@link SmartCheckoutModal} instead of a
+   * dead-end error toast. */
+  const doSwitch = useCallback(async (branch: string, keepOpen = false): Promise<void> => {
+    if (blocked()) return
+    if (cwd === undefined) {
+      showError('no session directory')
+      return
+    }
+    busyRef.current = true
+    setBusy(true)
     const result = await requestSwitch(cwd, branch)
-    if (!result.ok) return result.error
+    busyRef.current = false
+    setBusy(false)
+    if (!result.ok) {
+      if (result.code === 'checkout_dirty' && result.checkout !== undefined) {
+        setConfirm(null)
+        setMenuOpen(false)
+        setSmartCheckout({ details: result.checkout, error: null, busy: false })
+        return
+      }
+      showError(result.error)
+      return
+    }
+    setConfirm(null)
+    if (!keepOpen) setMenuOpen(false)
     await refresh()
-    return undefined
-  }, keepOpen), [cwd, refresh, runGuarded])
+    noteBranchSync()
+  }, [blocked, cwd, noteBranchSync, refresh, showError])
+
+  /** Execute Smart Checkout (`stash -> switch -> pop`) or Force Checkout (`switch --force`). */
+  const executeSmartCheckout = useCallback(async (strategy: 'smart' | 'force'): Promise<void> => {
+    if (cwd === undefined || smartCheckout === null || busyRef.current) return
+    const targetBranch = smartCheckout.details.targetBranch
+    busyRef.current = true
+    setBusy(true)
+    setSmartCheckout(prev => prev === null ? null : { ...prev, busy: true, error: null })
+    try {
+      const result = await requestSwitch(cwd, targetBranch, strategy)
+      if (currentCwdRef.current !== cwd) return
+      if (!result.ok) {
+        if (result.update !== undefined && result.update.kind !== 'no_upstream') {
+          setSmartCheckout(null)
+          setUpdateRecovery({ details: result.update, error: null, busy: false })
+          await refresh()
+          noteBranchSync()
+          return
+        }
+        setSmartCheckout(prev => prev === null ? null : { ...prev, busy: false, error: updateErrorText(result.error) })
+        return
+      }
+      setSmartCheckout(null)
+      await refresh()
+      noteBranchSync()
+      pushToast(
+        strategy === 'force'
+          ? t('switchForceDone', { branch: result.branch })
+          : t('switchSmartDone', { branch: result.branch }),
+        'success',
+      )
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [cwd, noteBranchSync, pushToast, refresh, smartCheckout, t])
+
+  const handoffSmartCheckoutToAgent = useCallback(async (prompt: string): Promise<void> => {
+    if (cwd === undefined || busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setSmartCheckout(prev => prev === null ? null : { ...prev, busy: true, error: null })
+    try {
+      const outcome = openSessionWithPrompt !== undefined
+        ? await openSessionWithPrompt(cwd, prompt, { repoRoot: repo.facts?.repoRoot })
+        : await sendReferenceToChat(prompt)
+      setSmartCheckout(null)
+      if (outcome === 'prefilled') pushToast(t('updateAgentPrefilled'), 'success')
+      else if (outcome === 'inserted') pushToast(t('updateAgentInserted'), 'success')
+      else if (outcome === 'copied') pushToast(t('updateAgentCopied'), 'success')
+      else pushToast(t('errorGeneric', { message: 'Failed to hand off prompt to Agent' }))
+    } catch (cause) {
+      setSmartCheckout(prev => prev === null ? null : {
+        ...prev,
+        busy: false,
+        error: cause instanceof Error ? cause.message : String(cause),
+      })
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [cwd, openSessionWithPrompt, pushToast, repo.facts?.repoRoot, t])
+
+  /** Branch-to-branch integration flow: merge `target` into current branch or
+   * rebase current branch onto `target`. Dirty/conflict/in-progress states open
+   * the shared {@link UpdateSyncModal}. */
+  const doIntegrateBranch = useCallback(async (target: string, mode: BranchIntegrateMode): Promise<void> => {
+    if (blocked()) return
+    if (cwd === undefined) {
+      showError('no session directory')
+      return
+    }
+    busyRef.current = true
+    setBusy(true)
+    const result = await requestIntegrateBranch(cwd, target, mode)
+    busyRef.current = false
+    setBusy(false)
+    if (currentCwdRef.current !== cwd) return
+    if (!result.ok) {
+      if (result.update !== undefined && result.update.kind !== 'no_upstream') {
+        setConfirm(null)
+        setMenuOpen(false)
+        setUpdateRecovery({ details: result.update, error: null, busy: false })
+        await refresh()
+        noteBranchSync()
+        return
+      }
+      showError(updateErrorText(result.error))
+      return
+    }
+    setConfirm(null)
+    await refresh()
+    noteBranchSync()
+    if (mode === 'merge') {
+      pushToast(
+        result.updated
+          ? t('integrateMergeDone', { target: result.target, branch: result.branch })
+          : t('integrateMergeUpToDate', { target: result.target, branch: result.branch }),
+        result.updated ? 'success' : undefined,
+      )
+    } else {
+      pushToast(
+        result.updated
+          ? t('integrateRebaseDone', { target: result.target, branch: result.branch })
+          : t('integrateRebaseUpToDate', { target: result.target, branch: result.branch }),
+        result.updated ? 'success' : undefined,
+      )
+    }
+  }, [blocked, cwd, noteBranchSync, pushToast, refresh, showError, t])
 
   /** Create-branch flow: POST /branch (`from` + `checkout` split the three
    * shapes — see the wire docs), then refetch the status. ALWAYS keep-open:
@@ -1060,10 +1197,46 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
 
   const executeUpdateRecovery = useCallback(async (strategy: UpdateStrategy, autostash: boolean) => {
     if (cwd === undefined || busyRef.current) return
+    const activeDetails = updateRecovery?.details
+    const isIntegrate = activeDetails?.source === 'integrate'
     busyRef.current = true
     setBusy(true)
     setUpdateRecovery(prev => prev === null ? null : { ...prev, busy: true, error: null })
     try {
+      if (isIntegrate && activeDetails?.upstream !== undefined) {
+        const mode: BranchIntegrateMode = strategy === 'rebase' ? 'rebase' : 'merge'
+        const result = await requestIntegrateBranch(cwd, activeDetails.upstream, mode, autostash)
+        if (currentCwdRef.current !== cwd) return
+        if (!result.ok) {
+          if (result.update !== undefined && result.update.kind !== 'no_upstream') {
+            const isNewStage = result.update.kind === 'conflict' || result.update.kind === 'in_progress' || result.update.kind === 'stash_conflict'
+            setUpdateRecovery({
+              details: result.update,
+              error: isNewStage ? null : updateErrorText(result.error),
+              busy: false,
+            })
+            await refresh()
+            noteBranchSync()
+            return
+          }
+          setUpdateRecovery(prev => prev === null ? null : { ...prev, busy: false, error: updateErrorText(result.error) })
+          return
+        }
+        setUpdateRecovery(null)
+        await refresh()
+        noteBranchSync()
+        pushToast(
+          mode === 'rebase'
+            ? (result.updated
+                ? t('integrateRebaseDone', { target: result.target, branch: result.branch })
+                : t('integrateRebaseUpToDate', { target: result.target, branch: result.branch }))
+            : (result.updated
+                ? t('integrateMergeDone', { target: result.target, branch: result.branch })
+                : t('integrateMergeUpToDate', { target: result.target, branch: result.branch })),
+          result.updated ? 'success' : undefined,
+        )
+        return
+      }
       const result = await requestUpdate(cwd, undefined, {
         strategy,
         skipFetch: true,
@@ -1096,7 +1269,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
       busyRef.current = false
       setBusy(false)
     }
-  }, [cwd, noteBranchSync, pushToast, refresh, t])
+  }, [cwd, noteBranchSync, pushToast, refresh, t, updateRecovery?.details])
 
   const resolveUpdateRecovery = useCallback(async (files: readonly string[], side: UpdateConflictSide) => {
     if (cwd === undefined || busyRef.current || files.length === 0) return
@@ -1685,6 +1858,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
           // knows the row element); here we only stage the dialog itself.
           setConfirm({ kind: 'delete', branch })
         }}
+        onIntegrate={(branch, mode) => { void doIntegrateBranch(branch, mode) }}
         onFetch={() => { void doFetch() }}
         fetchBusy={syncJob?.kind === 'fetch'}
         onUpdate={() => { void doUpdate() }}
@@ -1744,6 +1918,22 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
           setPushResume(undefined)
         }}
         onPush={options => doPush({ branch: pushBranch, ...options })} />}
+      {smartCheckout !== null && cwd !== undefined && (
+        <SmartCheckoutModal
+          cwd={cwd}
+          repoName={facts.repoName}
+          details={smartCheckout.details}
+          error={smartCheckout.error}
+          busy={smartCheckout.busy}
+          t={t}
+          onExecute={strategy => { void executeSmartCheckout(strategy) }}
+          onHandoffAgent={prompt => { void handoffSmartCheckoutToAgent(prompt) }}
+          onClose={() => {
+            if (busyRef.current) return
+            setSmartCheckout(null)
+          }}
+        />
+      )}
       {updateRecovery !== null && cwd !== undefined && (
         <UpdateSyncModal
           cwd={cwd}

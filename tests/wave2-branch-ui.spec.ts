@@ -9,8 +9,10 @@ import {
 import {
   requestDeleteBranch,
   requestInspectWorktree,
+  requestIntegrateBranch,
   requestMergeCleanupWorktree,
   requestRestoreBranch,
+  requestSwitch,
   requestWorktree,
   requestWorktreeCutout,
   fetchStatus,
@@ -19,6 +21,8 @@ import { peekToast, registerToastHost, resetToastsForTest, shiftToast } from '..
 import { RemoveConfirmModal } from '../src/client/RemoveConfirmModal.tsx'
 import { BranchChipDock } from '../src/client/BranchChip.tsx'
 import { BranchMenu, type BranchMenuProps } from '../src/client/BranchMenu.tsx'
+import { SmartCheckoutModal, type SmartCheckoutModalProps } from '../src/client/SmartCheckoutModal.tsx'
+import { UpdateSyncModal, type UpdateSyncModalProps } from '../src/client/UpdateSyncModal.tsx'
 
 const hooks = vi.hoisted(() => {
   type Slot = { value?: unknown; deps?: readonly unknown[] | undefined; cleanup?: (() => void) | undefined }
@@ -101,6 +105,7 @@ vi.mock('../src/client/api.ts', () => ({
   requestDeleteBranch: vi.fn(),
   requestFetch: vi.fn(),
   requestInspectWorktree: vi.fn(),
+  requestIntegrateBranch: vi.fn(),
   requestMergeCleanupWorktree: vi.fn(),
   requestRenameBranch: vi.fn(),
   requestRestoreBranch: vi.fn(),
@@ -629,5 +634,99 @@ describe('BranchChipDock wave 2A flows', () => {
     expect(lockedToggle.props.checked).toBe(true)
     expect(lockedToggle.props.disabled).toBe(true)
     expect(JSON.stringify(getMenuProps(out).confirm?.beforeDraft)).toContain('worktreeCutoutCurrentHint')
+  })
+
+  it('opens SmartCheckoutModal on checkout_dirty and transitions to UpdateSyncModal on stash_conflict', async () => {
+    let out = await settle(render)
+    vi.mocked(requestSwitch).mockResolvedValueOnce({
+      ok: false,
+      error: 'local changes would be overwritten',
+      code: 'checkout_dirty',
+      checkout: {
+        kind: 'dirty',
+        currentBranch: 'main',
+        targetBranch: 'feat/old',
+        dirty: 2,
+        blockedFiles: ['src/app.ts'],
+      },
+    })
+
+    getMenuProps(out).onSelect('feat/old')
+    out = await settle(render)
+
+    const smartEl = collectElements(out, el => el.type === SmartCheckoutModal)[0]
+    expect(smartEl).toBeDefined()
+    const smartProps = smartEl!.props as unknown as SmartCheckoutModalProps
+    expect(smartProps.details.targetBranch).toBe('feat/old')
+
+    // Smart checkout hits a stash pop conflict -> transitions seamlessly to UpdateSyncModal.
+    vi.mocked(requestSwitch).mockResolvedValueOnce({
+      ok: false,
+      error: 'CONFLICT applying stash',
+      code: 'update_stash_conflict',
+      update: {
+        kind: 'stash_conflict',
+        source: 'checkout',
+        branch: 'feat/old',
+        upstream: 'main',
+        ahead: 0,
+        behind: 0,
+        dirty: 1,
+        conflictedFiles: ['src/app.ts'],
+      },
+    })
+    smartProps.onExecute('smart')
+    out = await settle(render)
+
+    expect(requestSwitch).toHaveBeenLastCalledWith('/repo', 'feat/old', 'smart')
+    expect(collectElements(out, el => el.type === SmartCheckoutModal)).toHaveLength(0)
+    const updateEl = collectElements(out, el => el.type === UpdateSyncModal)[0]
+    expect(updateEl).toBeDefined()
+    const updateProps = updateEl!.props as unknown as UpdateSyncModalProps
+    expect(updateProps.details.kind).toBe('stash_conflict')
+    expect(updateProps.details.source).toBe('checkout')
+    expect(updateProps.details.conflictedFiles).toEqual(['src/app.ts'])
+  })
+
+  it('integrates another branch via onIntegrate, opens UpdateSyncModal on dirty block, and retries with autostash', async () => {
+    let out = await settle(render)
+    vi.mocked(requestIntegrateBranch).mockResolvedValueOnce({
+      ok: false,
+      error: 'dirty working tree',
+      code: 'update_dirty',
+      update: {
+        kind: 'dirty',
+        source: 'integrate',
+        operation: 'rebase',
+        branch: 'main',
+        upstream: 'feat/old',
+        ahead: 1,
+        behind: 2,
+        dirty: 1,
+      },
+    })
+
+    getMenuProps(out).onIntegrate?.('feat/old', 'rebase')
+    out = await settle(render)
+
+    expect(requestIntegrateBranch).toHaveBeenCalledWith('/repo', 'feat/old', 'rebase')
+    const updateEl = collectElements(out, el => el.type === UpdateSyncModal)[0]
+    expect(updateEl).toBeDefined()
+    const updateProps = updateEl!.props as unknown as UpdateSyncModalProps
+    expect(updateProps.details.source).toBe('integrate')
+
+    vi.mocked(requestIntegrateBranch).mockResolvedValueOnce({
+      ok: true,
+      branch: 'main',
+      target: 'feat/old',
+      mode: 'rebase',
+      updated: true,
+    })
+    updateProps.onExecute('rebase', true)
+    out = await settle(render)
+
+    expect(requestIntegrateBranch).toHaveBeenLastCalledWith('/repo', 'feat/old', 'rebase', true)
+    expect(collectElements(out, el => el.type === UpdateSyncModal)).toHaveLength(0)
+    expect(peekToast()?.text).toContain('integrateRebaseDone')
   })
 })

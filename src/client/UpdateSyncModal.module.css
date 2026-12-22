@@ -183,6 +183,18 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.blockedFiles {
+  margin: -2px 0 0;
+  padding: 0 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .conflictStatus {
   font-size: 12px;
   font-weight: 500;

@@ -1,6 +1,7 @@
 /**
- * Build structured, actionable prompts for handing a blocked Git branch update
- * or merge/rebase conflict to an Agent in a fresh session of the same workspace.
+ * Build structured, actionable prompts for handing a blocked Git branch update,
+ * branch merge/rebase, or smart checkout conflict to an Agent in a fresh
+ * session of the same workspace.
  *
  * Pure: no React, no DOM, no network.
  *
@@ -8,14 +9,14 @@
  */
 
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { UpdateFailureDetails } from '../wire.ts'
+import type { CheckoutFailureDetails, UpdateFailureDetails } from '../wire.ts'
 
 type Translate = PropsLocale<'git-worktree'>['t']
 
 /**
  * Assemble the prompt prefilled into a new session's composer when the user
- * clicks "Hand off to Agent" from the update recovery / conflict modal.
- * @param details - structured repository facts from the failed update.
+ * clicks "Hand off to Agent" from the update / integration / conflict modal.
+ * @param details - structured repository facts from the failed operation.
  * @param cwd - absolute directory of the checkout / linked worktree.
  * @param t - the plugin's bound locale translator.
  */
@@ -26,6 +27,7 @@ export function buildUpdateAgentPrompt(
 ): string {
   const branch = details.branch || 'HEAD'
   const upstream = details.upstream ?? '@{u}'
+  const source = details.source ?? 'update'
   const files = details.conflictedFiles ?? []
   const fileList = files.map(file => `  - ${file}`).join('\n')
 
@@ -33,11 +35,16 @@ export function buildUpdateAgentPrompt(
     const op = details.operation === 'rebase' ? 'rebase' : 'merge'
     const opLabel = op === 'rebase' ? t('updateModal.opRebase') : t('updateModal.opMerge')
     const continueCmd = op === 'rebase' ? 'git rebase --continue' : 'git commit'
-    const header = t('updatePrompt.conflictIntro', { op: opLabel })
+    const header = source === 'integrate'
+      ? t('updatePrompt.integrateConflictIntro', { op: opLabel })
+      : t('updatePrompt.conflictIntro', { op: opLabel })
+    const branchLine = source === 'integrate'
+      ? t('updatePrompt.integrateBranchLine', { branch, target: upstream })
+      : t('updatePrompt.branchLine', { branch, upstream })
     const lines = [
       header,
       t('updatePrompt.cwdLine', { cwd }),
-      t('updatePrompt.branchLine', { branch, upstream }),
+      branchLine,
       t('updatePrompt.stateConflictLine', { state: op.toUpperCase() }),
       ...(files.length > 0
         ? [t('updatePrompt.conflictFilesHeader', { n: files.length }), fileList]
@@ -49,10 +56,18 @@ export function buildUpdateAgentPrompt(
   }
 
   if (details.kind === 'stash_conflict') {
+    const intro = source === 'checkout'
+      ? t('updatePrompt.checkoutStashIntro', { branch })
+      : t('updatePrompt.stashConflictIntro')
+    const branchLine = source === 'checkout'
+      ? t('updatePrompt.checkoutBranchLine', { from: upstream, to: branch })
+      : source === 'integrate'
+        ? t('updatePrompt.integrateBranchLine', { branch, target: upstream })
+        : t('updatePrompt.branchLine', { branch, upstream })
     const lines = [
-      t('updatePrompt.stashConflictIntro'),
+      intro,
       t('updatePrompt.cwdLine', { cwd }),
-      t('updatePrompt.branchLine', { branch, upstream }),
+      branchLine,
       ...(files.length > 0
         ? [t('updatePrompt.conflictFilesHeader', { n: files.length }), fileList]
         : []),
@@ -63,6 +78,18 @@ export function buildUpdateAgentPrompt(
   }
 
   if (details.kind === 'dirty') {
+    if (source === 'integrate') {
+      const opLabel = details.operation === 'rebase' ? t('updateModal.opRebase') : t('updateModal.opMerge')
+      const lines = [
+        t('updatePrompt.integrateDirtyIntro', { op: opLabel }),
+        t('updatePrompt.cwdLine', { cwd }),
+        t('updatePrompt.integrateBranchLine', { branch, target: upstream }),
+        t('updatePrompt.dirtyCountLine', { dirty: details.dirty }),
+        '',
+        t('updatePrompt.integrateDirtyAsk', { op: opLabel, target: upstream }),
+      ]
+      return lines.join('\n')
+    }
     const lines = [
       t('updatePrompt.dirtyIntro'),
       t('updatePrompt.cwdLine', { cwd }),
@@ -86,6 +113,37 @@ export function buildUpdateAgentPrompt(
     details.dirty > 0
       ? t('updatePrompt.divergedAskDirty', { upstream })
       : t('updatePrompt.divergedAsk', { upstream }),
+  ]
+  return lines.join('\n')
+}
+
+/**
+ * Assemble the prompt prefilled into a new session's composer when a plain
+ * branch checkout is blocked by uncommitted local changes and the user hands
+ * off to an Agent.
+ * @param details - structured checkout failure details.
+ * @param cwd - absolute directory of the checkout.
+ * @param t - the plugin's bound locale translator.
+ */
+export function buildSmartCheckoutAgentPrompt(
+  details: CheckoutFailureDetails,
+  cwd: string,
+  t: Translate,
+): string {
+  const from = details.currentBranch || 'HEAD'
+  const to = details.targetBranch
+  const blocked = details.blockedFiles ?? []
+  const fileList = blocked.map(file => `  - ${file}`).join('\n')
+  const lines = [
+    t('updatePrompt.smartCheckoutDirtyIntro'),
+    t('updatePrompt.cwdLine', { cwd }),
+    t('updatePrompt.checkoutBranchLine', { from, to }),
+    t('updatePrompt.dirtyCountLine', { dirty: details.dirty }),
+    ...(blocked.length > 0
+      ? [t('updatePrompt.smartCheckoutBlockedFiles', { n: blocked.length }), fileList]
+      : []),
+    '',
+    t('updatePrompt.smartCheckoutDirtyAsk', { target: to }),
   ]
   return lines.join('\n')
 }

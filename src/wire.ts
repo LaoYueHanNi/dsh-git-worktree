@@ -98,6 +98,10 @@ export const ROUTE_BRANCH_DELETE = `${ROUTE_PREFIX}/branch-delete`
  * at its recorded tip OID (`git branch <name> <oid>`, never overwrites). */
 export const ROUTE_BRANCH_RESTORE = `${ROUTE_PREFIX}/branch-restore`
 
+/** POST ROUTE_PREFIX/branch-integrate — merge another branch into the current
+ * checkout or rebase the current branch onto it. */
+export const ROUTE_BRANCH_INTEGRATE = `${ROUTE_PREFIX}/branch-integrate`
+
 /** POST ROUTE_PREFIX/merge-cleanup — fast-forward merge a linked worktree
  * branch into the current checkout, then remove the worktree and delete its
  * branch. */
@@ -353,18 +357,62 @@ export interface CreateWorktreeResult {
   postCreateCommandWarning?: string
 }
 
+/** Checkout strategy accepted by POST /switch. */
+export type SwitchStrategy = 'normal' | 'smart' | 'force'
+
+/** Structured failure facts returned when POST /switch is blocked by local changes. */
+export interface CheckoutFailureDetails {
+  readonly kind: 'dirty'
+  readonly currentBranch: string
+  readonly targetBranch: string
+  readonly dirty: number
+  /** Files Git reported as blocking the checkout, when parseable from stderr. */
+  readonly blockedFiles?: string[]
+}
+
 /** POST switch request body. */
 export interface SwitchBody {
   /** Any directory inside the main worktree. */
   repoPath: string
   /** Target branch display name (local, or remote whose local twin is created by dwim). */
   branch: string
+  /** Checkout strategy: default plain `normal`, `smart` (stash -> switch -> pop), or `force` (`switch --force`). */
+  strategy?: SwitchStrategy
 }
 
 /** POST switch response body. */
 export interface SwitchResult {
   /** The branch actually checked out after the switch. */
   branch: string
+  /** True when `strategy: 'smart'` stashed and restored local changes across the switch. */
+  stashed?: boolean
+}
+
+/** Integration mode accepted by POST /branch-integrate. */
+export type BranchIntegrateMode = 'merge' | 'rebase'
+
+/** POST branch-integrate request body. */
+export interface BranchIntegrateBody {
+  /** Any directory inside the repository (workspace cwd) — integrates into THIS checkout's current branch. */
+  repoPath: string
+  /** Source branch display name (local branch or remote-tracking ref like `origin/main`). */
+  branch: string
+  /** Whether to merge `branch` into current HEAD or rebase current HEAD onto `branch`. */
+  mode: BranchIntegrateMode
+  /** Automatically stash and reapply local uncommitted changes (`--autostash`). */
+  autostash?: boolean
+}
+
+/** POST branch-integrate response body. */
+export interface BranchIntegrateResult {
+  /** Current branch after the merge or rebase completed. */
+  branch: string
+  /** Source branch that was merged or rebased onto. */
+  target: string
+  /** Integration mode that ran. */
+  mode: BranchIntegrateMode
+  /** False when HEAD did not move (already up to date). */
+  updated: boolean
 }
 
 /** POST branch request body. */
@@ -504,9 +552,14 @@ export type UpdateFailureCode =
   | 'no_upstream'
   | 'stash_conflict'
 
-/** Structured repository facts attached to recoverable POST /update failures. */
+/** Origin operation that produced an {@link UpdateFailureDetails} payload. */
+export type UpdateFailureSource = 'update' | 'integrate' | 'checkout'
+
+/** Structured repository facts attached to recoverable sync / integration / checkout failures. */
 export interface UpdateFailureDetails {
   readonly kind: UpdateFailureCode
+  /** Origin flow; omitted defaults to `'update'` (sync current branch with upstream). */
+  readonly source?: UpdateFailureSource
   readonly branch: string
   readonly upstream?: string
   readonly ahead: number
@@ -635,8 +688,10 @@ export interface RouteError {
   code?: string
   /** Optional structured parameters accompanying `code`. */
   params?: Record<string, string | number>
-  /** Structured repository context attached to recoverable `/update` failures. */
+  /** Structured repository context attached to recoverable `/update` or `/branch-integrate` failures. */
   update?: UpdateFailureDetails
+  /** Structured checkout context attached to dirty-worktree `/switch` failures. */
+  checkout?: CheckoutFailureDetails
 }
 
 /** Git belonging facts of one workspace directory; null = not a git repository. */

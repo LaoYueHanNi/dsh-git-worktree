@@ -11,7 +11,7 @@ import { appendFile, copyFile, mkdir, readFile, rm, stat, writeFile } from 'node
 import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { generateRandomBranchName, localBranchName } from './normalize.js'
 import { stripProgress } from './progress.js'
-import type { BranchEntry, UpdateFailureDetails, UpdateInProgressOp, UpdateStrategy, WorktreeEntry, WorkspaceGitFacts } from './wire.js'
+import type { BranchEntry, BranchIntegrateMode, CheckoutFailureDetails, SwitchStrategy, UpdateFailureDetails, UpdateFailureSource, UpdateInProgressOp, UpdateStrategy, WorktreeEntry, WorkspaceGitFacts } from './wire.js'
 
 /** One process result as the seam reports it. */
 export interface ExecResult {
@@ -628,6 +628,74 @@ export async function addWorktreeCutout(
   await git(exec, repoRoot, ['worktree', 'add', targetPath, '-b', newBranch, base])
 }
 
+/** Structured failure raised when a plain branch checkout is blocked by local changes. */
+export class CheckoutDirtyError extends Error {
+  constructor(
+    message: string,
+    readonly details: CheckoutFailureDetails,
+  ) {
+    super(message)
+    this.name = 'CheckoutDirtyError'
+  }
+}
+
+/** Options controlling {@link switchBranchWithStrategy}. */
+export interface SwitchBranchOptions {
+  /** Checkout strategy (`normal` default, `smart` stash+switch+pop, or `force`). */
+  strategy?: SwitchStrategy
+  /** Filesystem existence seam for probing conflict state in tests. */
+  pathExists?: (path: string) => boolean
+}
+
+/** Outcome of {@link switchBranchWithStrategy}. */
+export interface SwitchBranchOutcome {
+  /** Local branch name now checked out. */
+  branch: string
+  /** True when `strategy: 'smart'` stashed and popped local changes. */
+  stashed?: boolean
+}
+
+const CHECKOUT_DIRTY_PATTERN = /would be overwritten by checkout|please commit your changes or stash them before you switch|local changes.*would be overwritten|untracked working tree files would be overwritten/i
+const STASH_POP_CONFLICT_PATTERN = /CONFLICT|could not restore untracked files from stash|already exists, no checkout|could not apply|merge conflict/i
+
+/** Parse indented file paths listed under Git's "would be overwritten by checkout" stderr block. */
+function parseCheckoutBlockedFiles(stderr: string): string[] {
+  const files: string[] = []
+  let collecting = false
+  for (const rawLine of stderr.split(/\r?\n/)) {
+    if (/would be overwritten by (?:checkout|merge)/i.test(rawLine)) {
+      collecting = true
+      continue
+    }
+    if (!collecting) continue
+    if (/^(?:Please |Aborting|error:|fatal:|hint:)/i.test(rawLine.trim())) {
+      collecting = false
+      continue
+    }
+    if (/^[\t ]+\S/.test(rawLine)) {
+      const candidate = rawLine.trim()
+      if (candidate !== '' && !files.includes(candidate)) files.push(candidate)
+    } else if (rawLine.trim() === '') {
+      collecting = false
+    }
+  }
+  return files
+}
+
+async function runSwitchWithPruneRetry(exec: Exec, repoRoot: string, localBranch: string, force: boolean): Promise<void> {
+  const args = force ? ['switch', '--force', localBranch] : ['switch', localBranch]
+  try {
+    await git(exec, repoRoot, args)
+  } catch (error) {
+    // A stale worktree registration claims the branch; prune (no-op on a
+    // healthy repo) and retry once — a live worktree still refuses, as it must.
+    const stale = error instanceof GitError && error.stderr.includes('already used by worktree')
+    if (!stale) throw error
+    await git(exec, repoRoot, ['worktree', 'prune'])
+    await git(exec, repoRoot, args)
+  }
+}
+
 /**
  * In-place branch switch of the main checkout. A remote display name relies
  * on git's dwim: `git switch <local>` creates the tracking branch when
@@ -638,19 +706,127 @@ export async function addWorktreeCutout(
  * @returns the local branch name now checked out.
  */
 export async function switchBranch(exec: Exec, repoRoot: string, branch: string): Promise<string> {
+  const outcome = await switchBranchWithStrategy(exec, repoRoot, branch)
+  return outcome.branch
+}
+
+/**
+ * In-place branch switch supporting IDEA-style recovery strategies:
+ * - `normal` (default): runs `git switch`; dirty-worktree refusals raise {@link CheckoutDirtyError}.
+ * - `smart`: stashes local tracked + untracked changes (`git stash push -u`), switches, and pops
+ *   them back. If the switch fails, the stash is popped back onto the original branch so user edits
+ *   are never silently buried; if popping on the target branch hits conflicts, conflict markers and
+ *   the stash entry remain intact and {@link UpdateRecoveryError} (`stash_conflict`) is raised.
+ * - `force`: runs `git switch --force` after explicit user acknowledgement.
+ * @param exec - executor seam.
+ * @param repoRoot - main worktree directory.
+ * @param branch - target branch display name.
+ * @param options - checkout strategy and test seams.
+ */
+export async function switchBranchWithStrategy(
+  exec: Exec,
+  repoRoot: string,
+  branch: string,
+  options: SwitchBranchOptions = {},
+): Promise<SwitchBranchOutcome> {
+  const strategy: SwitchStrategy = options.strategy ?? 'normal'
+  const pathExists = options.pathExists ?? existsSync
   const resolved = await resolveBranch(exec, repoRoot, branch)
   if (resolved === undefined) throw new GitError(['switch'], 1, `branch "${branch}" not found`)
-  try {
-    await git(exec, repoRoot, ['switch', resolved.local])
-  } catch (error) {
-    // A stale worktree registration claims the branch; prune (no-op on a
-    // healthy repo) and retry once — a live worktree still refuses, as it must.
-    const stale = error instanceof GitError && error.stderr.includes('already used by worktree')
-    if (!stale) throw error
-    await git(exec, repoRoot, ['worktree', 'prune'])
-    await git(exec, repoRoot, ['switch', resolved.local])
+
+  if (strategy === 'force') {
+    await runSwitchWithPruneRetry(exec, repoRoot, resolved.local, true)
+    return { branch: resolved.local }
   }
-  return resolved.local
+
+  if (strategy === 'normal') {
+    try {
+      await runSwitchWithPruneRetry(exec, repoRoot, resolved.local, false)
+      return { branch: resolved.local }
+    } catch (error) {
+      if (error instanceof GitError && CHECKOUT_DIRTY_PATTERN.test(`${error.message}\n${error.stderr}`)) {
+        const [currentRaw, statusRaw] = await Promise.all([
+          safeGitMaybe(exec, repoRoot, ['branch', '--show-current']),
+          safeGitMaybe(exec, repoRoot, ['status', '--porcelain']),
+        ])
+        const blockedFiles = parseCheckoutBlockedFiles(error.stderr)
+        const dirtyFromStatus = statusRaw === undefined
+          ? 0
+          : statusRaw.split(/\r?\n/).filter(line => line.trim() !== '').length
+        const dirty = dirtyFromStatus > 0 ? dirtyFromStatus : Math.max(1, blockedFiles.length)
+        throw new CheckoutDirtyError(error.message, {
+          kind: 'dirty',
+          currentBranch: currentRaw?.trim() || 'HEAD',
+          targetBranch: branch,
+          dirty,
+          ...(blockedFiles.length === 0 ? {} : { blockedFiles }),
+        })
+      }
+      throw error
+    }
+  }
+
+  // Smart Checkout: stash uncommitted edits (including untracked), switch, then pop.
+  const fromBranch = (await safeGitMaybe(exec, repoRoot, ['branch', '--show-current']))?.trim() || 'HEAD'
+  const statusBefore = await safeGitMaybe(exec, repoRoot, ['status', '--porcelain'])
+  const hasDirty = statusBefore !== undefined && statusBefore.split(/\r?\n/).some(line => line.trim() !== '')
+
+  let stashed = false
+  if (hasDirty) {
+    const beforeStashRef = (await safeGitMaybe(exec, repoRoot, ['rev-parse', '--verify', '--quiet', 'refs/stash']))?.trim()
+    await git(exec, repoRoot, ['stash', 'push', '-u', '-m', `dsh-smart-checkout: ${fromBranch} -> ${resolved.local}`])
+    const afterStashRef = (await safeGitMaybe(exec, repoRoot, ['rev-parse', '--verify', '--quiet', 'refs/stash']))?.trim()
+    stashed = afterStashRef !== undefined && afterStashRef !== '' && afterStashRef !== beforeStashRef
+  }
+
+  try {
+    await runSwitchWithPruneRetry(exec, repoRoot, resolved.local, false)
+  } catch (switchError) {
+    if (stashed) {
+      try {
+        await git(exec, repoRoot, ['stash', 'pop'])
+      } catch {
+        const baseMsg = switchError instanceof Error ? switchError.message : String(switchError)
+        throw new Error(`${baseMsg} (saved local changes remain in git stash list)`)
+      }
+    }
+    throw switchError
+  }
+
+  if (stashed) {
+    try {
+      await git(exec, repoRoot, ['stash', 'pop'])
+    } catch (popError) {
+      const ctx = await inspectUpdateContext(exec, repoRoot, pathExists)
+      const combined = popError instanceof GitError ? `${popError.message}\n${popError.stderr}` : String(popError)
+      if (ctx.conflictedFiles.length > 0 || STASH_POP_CONFLICT_PATTERN.test(combined)) {
+        throw new UpdateRecoveryError(
+          popError instanceof Error ? popError.message : String(popError),
+          buildFailureDetails('stash_conflict', { ...ctx, branch: resolved.local, upstream: fromBranch }, {
+            source: 'checkout',
+            conflictedFiles: ctx.conflictedFiles,
+          }),
+          409,
+        )
+      }
+      throw popError
+    }
+
+    const conflicts = await listConflictedFiles(exec, repoRoot)
+    if (conflicts.length > 0) {
+      const ctx = await inspectUpdateContext(exec, repoRoot, pathExists)
+      throw new UpdateRecoveryError(
+        'Applying stashed changes after smart checkout resulted in conflicts.',
+        buildFailureDetails('stash_conflict', { ...ctx, branch: resolved.local, upstream: fromBranch }, {
+          source: 'checkout',
+          conflictedFiles: conflicts,
+        }),
+        409,
+      )
+    }
+  }
+
+  return stashed ? { branch: resolved.local, stashed: true } : { branch: resolved.local }
 }
 
 /**
@@ -1218,11 +1394,12 @@ const STASH_CONFLICT_PATTERN = /applying autostash resulted in conflicts|could n
 function buildFailureDetails(
   kind: UpdateFailureDetails['kind'],
   ctx: Awaited<ReturnType<typeof inspectUpdateContext>>,
-  overrides: { operation?: UpdateInProgressOp; conflictedFiles?: string[] } = {},
+  overrides: { source?: UpdateFailureSource; operation?: UpdateInProgressOp; conflictedFiles?: string[] } = {},
 ): UpdateFailureDetails {
   const files = overrides.conflictedFiles ?? ctx.conflictedFiles
   return {
     kind,
+    ...(overrides.source === undefined ? {} : { source: overrides.source }),
     branch: ctx.branch,
     ...(ctx.upstream === undefined ? {} : { upstream: ctx.upstream }),
     ahead: ctx.ahead,
@@ -1230,6 +1407,161 @@ function buildFailureDetails(
     dirty: ctx.dirty,
     ...(overrides.operation === undefined ? {} : { operation: overrides.operation }),
     ...(files.length === 0 ? {} : { conflictedFiles: files }),
+  }
+}
+
+/** Options controlling {@link integrateBranch}. */
+export interface BranchIntegrateOptions {
+  /** Automatically stash and reapply local uncommitted changes (`--autostash`). */
+  autostash?: boolean
+  /** Filesystem existence seam for probing MERGE_HEAD / rebase state in tests. */
+  pathExists?: (path: string) => boolean
+}
+
+/** Outcome of {@link integrateBranch}. */
+export interface BranchIntegrateOutcome {
+  branch: string
+  target: string
+  mode: BranchIntegrateMode
+  updated: boolean
+}
+
+/** Snapshot current branch context relative to an explicit integration target branch. */
+async function inspectIntegrateContext(
+  exec: Exec,
+  cwd: string,
+  target: string,
+  pathExists: (path: string) => boolean = existsSync,
+): Promise<Awaited<ReturnType<typeof inspectUpdateContext>>> {
+  const base = await inspectUpdateContext(exec, cwd, pathExists)
+  let ahead = 0
+  let behind = 0
+  const lr = (await safeGitMaybe(exec, cwd, ['rev-list', '--left-right', '--count', `HEAD...${target}`]))?.trim()
+  if (lr !== undefined) {
+    const match = /^(\d+)\s+(\d+)$/.exec(lr)
+    if (match !== null) {
+      ahead = Number(match[1])
+      behind = Number(match[2])
+    }
+  }
+  return {
+    ...base,
+    upstream: target,
+    ahead,
+    behind,
+  }
+}
+
+/**
+ * Merge another branch into the current checkout (`git merge --no-edit <target>`)
+ * or rebase the current branch onto it (`git rebase <target>`).
+ *
+ * Reuses the exact same {@link UpdateRecoveryError} state machine as {@link updateBranch}:
+ * - In-progress merge/rebase -> `in_progress` (409)
+ * - Dirty working tree refusal -> `dirty` (400)
+ * - Merge/rebase conflict -> `conflict` (409) with conflict markers preserved
+ * - Autostash reapply conflict -> `stash_conflict` (409)
+ * @param exec - executor seam.
+ * @param cwd - worktree directory whose checked-out branch is updated.
+ * @param target - source branch display name (local branch or remote-tracking ref).
+ * @param mode - `'merge'` or `'rebase'`.
+ * @param options - `autostash` and test seams.
+ */
+export async function integrateBranch(
+  exec: Exec,
+  cwd: string,
+  target: string,
+  mode: BranchIntegrateMode,
+  options: BranchIntegrateOptions = {},
+): Promise<BranchIntegrateOutcome> {
+  const autostash = options.autostash === true
+  const pathExists = options.pathExists ?? existsSync
+
+  const existingOp = await detectInProgressUpdateOp(exec, cwd, pathExists)
+  if (existingOp !== undefined) {
+    const ctx = await inspectIntegrateContext(exec, cwd, target, pathExists)
+    throw new UpdateRecoveryError(
+      `A git ${existingOp} is already in progress; resolve conflicts or abort before continuing.`,
+      buildFailureDetails('in_progress', ctx, { source: 'integrate', operation: existingOp }),
+      409,
+    )
+  }
+
+  const currentBranch = (await safeGitMaybe(exec, cwd, ['branch', '--show-current']))?.trim() ?? ''
+  if (currentBranch === '') {
+    throw new Error('Cannot merge or rebase while HEAD is detached')
+  }
+  if (currentBranch === target) {
+    throw new Error(`Cannot ${mode} branch "${target}" onto itself`)
+  }
+
+  const resolved = await resolveBranch(exec, cwd, target)
+  if (resolved === undefined) {
+    throw new GitError([mode], 1, `branch "${target}" not found`)
+  }
+
+  const before = (await git(exec, cwd, ['rev-parse', 'HEAD'])).trim()
+  const runArgs: string[] = mode === 'merge'
+    ? ['-c', 'core.editor=:', 'merge', '--no-edit', ...(autostash ? ['--autostash'] : []), target]
+    : ['-c', 'core.editor=:', '-c', 'sequence.editor=:', 'rebase', ...(autostash ? ['--autostash'] : []), target]
+
+  try {
+    await git(exec, cwd, runArgs, { GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' })
+  } catch (error) {
+    if (!(error instanceof GitError)) throw error
+    const combined = `${error.message}\n${error.stderr}`
+    const ctx = await inspectIntegrateContext(exec, cwd, target, pathExists)
+
+    if (ctx.inProgressOp !== undefined) {
+      throw new UpdateRecoveryError(
+        error.message,
+        buildFailureDetails('conflict', ctx, { source: 'integrate', operation: ctx.inProgressOp }),
+        409,
+      )
+    }
+
+    if (ctx.conflictedFiles.length > 0 || STASH_CONFLICT_PATTERN.test(combined)) {
+      throw new UpdateRecoveryError(
+        error.message,
+        buildFailureDetails('stash_conflict', ctx, { source: 'integrate', operation: mode }),
+        409,
+      )
+    }
+
+    if (DIRTY_PATTERN.test(combined)) {
+      throw new UpdateRecoveryError(
+        error.message,
+        buildFailureDetails('dirty', ctx, { source: 'integrate', operation: mode }),
+        400,
+      )
+    }
+
+    throw error
+  }
+
+  if (autostash) {
+    const conflicts = await listConflictedFiles(exec, cwd)
+    if (conflicts.length > 0) {
+      const ctx = await inspectIntegrateContext(exec, cwd, target, pathExists)
+      throw new UpdateRecoveryError(
+        'Applying autostash resulted in conflicts.',
+        buildFailureDetails('stash_conflict', ctx, {
+          source: 'integrate',
+          operation: mode,
+          conflictedFiles: conflicts,
+        }),
+        409,
+      )
+    }
+  }
+
+  const after = (await git(exec, cwd, ['rev-parse', 'HEAD'])).trim()
+  const branch = (await gitMaybe(exec, cwd, ['branch', '--show-current']))?.trim() || currentBranch
+  return {
+    branch,
+    target,
+    mode,
+    updated: before !== after,
   }
 }
 

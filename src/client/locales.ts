@@ -56,6 +56,10 @@ export type GitWorktreeKey =
   | 'sandboxWinWorktreeNotice'
   | 'sandboxWinWorktreeNoticeDismiss'
   | 'ctxCheckout'
+  | 'ctxMergeIntoCurrent'
+  | 'ctxMergeIntoCurrentTitle'
+  | 'ctxRebaseOntoBranch'
+  | 'ctxRebaseOntoBranchTitle'
   | 'ctxHop'
   | 'ctxWorktree'
   | 'ctxCreate'
@@ -529,6 +533,46 @@ export type GitWorktreeKey =
   | 'updatePrompt.dirtyAsk'
   | 'updatePrompt.divergedAsk'
   | 'updatePrompt.divergedAskDirty'
+  | 'switchSmartDone'
+  | 'switchForceDone'
+  | 'integrateMergeDone'
+  | 'integrateMergeUpToDate'
+  | 'integrateRebaseDone'
+  | 'integrateRebaseUpToDate'
+  | 'smartCheckoutModal.title'
+  | 'smartCheckoutModal.sectionStrategy'
+  | 'smartCheckoutModal.strategyGroupAria'
+  | 'smartCheckoutModal.blockedFiles'
+  | 'smartCheckoutModal.blockedFilesMore'
+  | 'smartCheckoutModal.optionSmart'
+  | 'smartCheckoutModal.optionSmartDesc'
+  | 'smartCheckoutModal.optionAgent'
+  | 'smartCheckoutModal.optionAgentDesc'
+  | 'smartCheckoutModal.dangerToggle'
+  | 'smartCheckoutModal.forceWarn'
+  | 'smartCheckoutModal.forceAck'
+  | 'smartCheckoutModal.forceConfirm'
+  | 'smartCheckoutModal.submitSmart'
+  | 'smartCheckoutModal.submitAgent'
+  | 'updateModal.titleIntegrateMerge'
+  | 'updateModal.titleIntegrateRebase'
+  | 'updateModal.optionDirtyIntegrateMerge'
+  | 'updateModal.optionDirtyIntegrateRebase'
+  | 'updateModal.optionDirtyIntegrateDesc'
+  | 'updateModal.submitDirtyIntegrateMerge'
+  | 'updateModal.submitDirtyIntegrateRebase'
+  | 'updateModal.acceptTheirsIncoming'
+  | 'updateModal.statusTheirsIncoming'
+  | 'updateModal.checkoutStashResolved'
+  | 'updatePrompt.integrateConflictIntro'
+  | 'updatePrompt.integrateBranchLine'
+  | 'updatePrompt.integrateDirtyIntro'
+  | 'updatePrompt.integrateDirtyAsk'
+  | 'updatePrompt.checkoutStashIntro'
+  | 'updatePrompt.checkoutBranchLine'
+  | 'updatePrompt.smartCheckoutDirtyIntro'
+  | 'updatePrompt.smartCheckoutBlockedFiles'
+  | 'updatePrompt.smartCheckoutDirtyAsk'
 
 /** English dictionary — complete by construction. */
 export const en: Record<GitWorktreeKey, string> = {
@@ -582,6 +626,10 @@ export const en: Record<GitWorktreeKey, string> = {
   sandboxWinWorktreeNotice: 'In Windows sandbox mode, Git metadata writes (e.g. git commit) in a linked worktree may be blocked. Switch to a less restricted permission mode or run them in the main repository terminal.',
   sandboxWinWorktreeNoticeDismiss: 'Do not show again',
   ctxCheckout: 'Check out',
+  ctxMergeIntoCurrent: 'Merge into current',
+  ctxMergeIntoCurrentTitle: 'Merge {target} into {current}',
+  ctxRebaseOntoBranch: 'Rebase current onto this',
+  ctxRebaseOntoBranchTitle: 'Rebase {current} onto {target}',
   ctxHop: 'Go to this worktree',
   ctxWorktree: 'Create worktree…',
   ctxCreate: 'New branch…',
@@ -1055,6 +1103,46 @@ export const en: Record<GitWorktreeKey, string> = {
   'updatePrompt.dirtyAsk': 'Please inspect `git status` and `git diff`, decide whether to stash or commit these local changes first, sync the branch to {upstream}, and restore any stashed changes cleanly. Ask me first if anything is ambiguous.',
   'updatePrompt.divergedAsk': 'Please inspect both sides (`git log --oneline --left-right --graph HEAD...{upstream}`), recommend merge or rebase, complete the sync safely, and resolve any conflicts that arise.',
   'updatePrompt.divergedAskDirty': 'Please inspect both sides (`git log --oneline --left-right --graph HEAD...{upstream}`) and the uncommitted working-tree changes, recommend merge or rebase, complete the sync safely, and resolve any conflicts that arise.',
+  switchSmartDone: 'Smart checked out {branch} and restored uncommitted changes',
+  switchForceDone: 'Force checked out {branch}',
+  integrateMergeDone: 'Merged {target} into {branch}',
+  integrateMergeUpToDate: '{branch} already contains {target}',
+  integrateRebaseDone: 'Rebased {branch} onto {target}',
+  integrateRebaseUpToDate: '{branch} is already up to date with {target}',
+  'smartCheckoutModal.title': 'Uncommitted changes block checkout',
+  'smartCheckoutModal.sectionStrategy': 'Choose how to proceed',
+  'smartCheckoutModal.strategyGroupAria': 'Smart checkout options',
+  'smartCheckoutModal.blockedFiles': 'Blocking files: {files}',
+  'smartCheckoutModal.blockedFilesMore': 'and {n} more',
+  'smartCheckoutModal.optionSmart': 'Smart Checkout (stash & reapply)',
+  'smartCheckoutModal.optionSmartDesc': 'Automatically stash {n} uncommitted change(s), check out {target}, and reapply them.',
+  'smartCheckoutModal.optionAgent': 'Hand off to Agent',
+  'smartCheckoutModal.optionAgentDesc': 'Keep the working tree untouched and prefill a prompt in a new session.',
+  'smartCheckoutModal.dangerToggle': 'Force check out and discard conflicting edits',
+  'smartCheckoutModal.forceWarn': 'Running git switch --force {target} permanently discards conflicting local edits and cannot be undone through normal checkout.',
+  'smartCheckoutModal.forceAck': 'Discard conflicting local changes',
+  'smartCheckoutModal.forceConfirm': 'Force check out',
+  'smartCheckoutModal.submitSmart': 'Smart Checkout',
+  'smartCheckoutModal.submitAgent': 'Open new session',
+  'updateModal.titleIntegrateMerge': 'Merge branch',
+  'updateModal.titleIntegrateRebase': 'Rebase branch',
+  'updateModal.optionDirtyIntegrateMerge': 'Autostash and merge',
+  'updateModal.optionDirtyIntegrateRebase': 'Autostash and rebase',
+  'updateModal.optionDirtyIntegrateDesc': 'Stash {n} uncommitted change(s), run {op} with {target}, and reapply automatically.',
+  'updateModal.submitDirtyIntegrateMerge': 'Stash & merge',
+  'updateModal.submitDirtyIntegrateRebase': 'Stash & rebase',
+  'updateModal.acceptTheirsIncoming': 'Accept Theirs',
+  'updateModal.statusTheirsIncoming': 'Theirs',
+  'updateModal.checkoutStashResolved': 'All smart checkout stash conflicts resolved',
+  'updatePrompt.integrateConflictIntro': 'Please help resolve the Git {op} conflicts between branches:',
+  'updatePrompt.integrateBranchLine': '- Branch integration: current {branch} ← target {target}',
+  'updatePrompt.integrateDirtyIntro': 'Please help complete a branch {op} (uncommitted changes blocked execution):',
+  'updatePrompt.integrateDirtyAsk': 'Please inspect `git status` and `git diff`, decide whether to stash or commit local edits first, complete the {op} with {target}, and restore the changes cleanly. Ask me first if anything is ambiguous.',
+  'updatePrompt.checkoutStashIntro': 'Please help resolve the working-tree conflicts after Smart Checkout switched to {branch} and popped stashed edits:',
+  'updatePrompt.checkoutBranchLine': '- Checkout direction: {from} → {to}',
+  'updatePrompt.smartCheckoutDirtyIntro': 'Please help check out the target branch safely (uncommitted changes blocked switching):',
+  'updatePrompt.smartCheckoutBlockedFiles': '- Blocking files ({n}):',
+  'updatePrompt.smartCheckoutDirtyAsk': 'Please inspect `git status` and `git diff`, decide whether to commit or stash the local changes, check out {target} safely, and restore edits cleanly. Ask me before discarding any work.',
 }
 
 /** 中文词典。 */
@@ -1109,6 +1197,10 @@ export const zh: Record<GitWorktreeKey, string> = {
   sandboxWinWorktreeNotice: 'Windows 沙箱模式下，关联工作树内执行 git commit 等写操作可能被拒绝；请切换更高权限/审批模式，或在主仓库终端执行。',
   sandboxWinWorktreeNoticeDismiss: '不再提示',
   ctxCheckout: '检出',
+  ctxMergeIntoCurrent: '合并到当前分支',
+  ctxMergeIntoCurrentTitle: '将 {target} 合并到 {current}',
+  ctxRebaseOntoBranch: '当前分支变基到此',
+  ctxRebaseOntoBranchTitle: '将 {current} 变基到 {target}',
   ctxHop: '跳到此工作树',
   ctxWorktree: '创建工作树…',
   ctxCreate: '新建分支…',
@@ -1582,4 +1674,44 @@ export const zh: Record<GitWorktreeKey, string> = {
   'updatePrompt.dirtyAsk': '请先查看 `git status` 和 `git diff`，评估这些未提交改动应暂存（stash）还是先整理提交，再将当前分支同步到 {upstream} 并妥善恢复改动。如有冲突或取舍不明确之处，先向我确认。',
   'updatePrompt.divergedAsk': '请先查看双方提交历史（`git log --oneline --left-right --graph HEAD...{upstream}`），给出推荐的同步方式（merge 或 rebase）并在确认安全后完成同步；若遇冲突请一并协助解决。',
   'updatePrompt.divergedAskDirty': '请先查看双方提交历史（`git log --oneline --left-right --graph HEAD...{upstream}`）及工作区未提交改动，给出推荐的同步方式（merge 或 rebase）并在确认安全后完成同步；若遇冲突请一并协助解决。',
+  switchSmartDone: '已智能检出到 {branch} 并恢复未提交改动',
+  switchForceDone: '已强制检出到 {branch}',
+  integrateMergeDone: '已将 {target} 合并到 {branch}',
+  integrateMergeUpToDate: '{branch} 已包含 {target}，无需合并',
+  integrateRebaseDone: '已将 {branch} 变基到 {target}',
+  integrateRebaseUpToDate: '{branch} 已基于 {target} 最新提交',
+  'smartCheckoutModal.title': '未提交改动阻挡检出',
+  'smartCheckoutModal.sectionStrategy': '处理方式',
+  'smartCheckoutModal.strategyGroupAria': '智能检出策略',
+  'smartCheckoutModal.blockedFiles': '冲突文件：{files}',
+  'smartCheckoutModal.blockedFilesMore': '等共 {n} 个文件',
+  'smartCheckoutModal.optionSmart': '智能检出（暂存并恢复）',
+  'smartCheckoutModal.optionSmartDesc': '自动暂存本地 {n} 处未提交改动，检出到 {target} 后再自动恢复。',
+  'smartCheckoutModal.optionAgent': '交由 Agent 处理',
+  'smartCheckoutModal.optionAgentDesc': '不改动当前工作区，带上下文预填提示词到新会话供确认。',
+  'smartCheckoutModal.dangerToggle': '强制检出并丢弃冲突改动',
+  'smartCheckoutModal.forceWarn': '执行 git switch --force {target} 将永久丢弃与目标分支冲突的本地改动，无法通过常规撤销找回。',
+  'smartCheckoutModal.forceAck': '确认放弃冲突的本地改动',
+  'smartCheckoutModal.forceConfirm': '强制检出',
+  'smartCheckoutModal.submitSmart': '智能检出',
+  'smartCheckoutModal.submitAgent': '打开新会话',
+  'updateModal.titleIntegrateMerge': '合并分支',
+  'updateModal.titleIntegrateRebase': '变基分支',
+  'updateModal.optionDirtyIntegrateMerge': '自动暂存后合并',
+  'updateModal.optionDirtyIntegrateRebase': '自动暂存后变基',
+  'updateModal.optionDirtyIntegrateDesc': '先暂存 {n} 处未提交改动，与 {target} 执行{op}后自动恢复。',
+  'updateModal.submitDirtyIntegrateMerge': '暂存并合并',
+  'updateModal.submitDirtyIntegrateRebase': '暂存并变基',
+  'updateModal.acceptTheirsIncoming': '采用传入 (Theirs)',
+  'updateModal.statusTheirsIncoming': '已用传入',
+  'updateModal.checkoutStashResolved': '智能检出暂存冲突已全部解决',
+  'updatePrompt.integrateConflictIntro': '请协助解决分支间 Git {op}冲突：',
+  'updatePrompt.integrateBranchLine': '- 分支操作：当前分支 {branch} ← 目标分支 {target}',
+  'updatePrompt.integrateDirtyIntro': '请协助完成分支间{op}（工作区存在未提交改动阻挡执行）：',
+  'updatePrompt.integrateDirtyAsk': '请先查看 `git status` 和 `git diff`，评估这些未提交改动应暂存（stash）还是先整理提交，再与 {target} 完成{op}并妥善恢复改动。如有冲突或取舍不明确之处，先向我确认。',
+  'updatePrompt.checkoutStashIntro': '请协助解决智能检出（Smart Checkout）切换到分支 {branch} 后恢复暂存改动产生的冲突：',
+  'updatePrompt.checkoutBranchLine': '- 切换方向：{from} → {to}',
+  'updatePrompt.smartCheckoutDirtyIntro': '请协助安全检出到目标分支（当前工作区未提交改动阻挡切换）：',
+  'updatePrompt.smartCheckoutBlockedFiles': '- 冲突阻挡文件（{n} 个）：',
+  'updatePrompt.smartCheckoutDirtyAsk': '请先查看 `git status` 和 `git diff`，评估这些未提交改动应先提交、暂存（stash）还是整理，再安全检出到 {target} 并妥善恢复改动。在丢弃任何工作区改动前请先向我确认。',
 }

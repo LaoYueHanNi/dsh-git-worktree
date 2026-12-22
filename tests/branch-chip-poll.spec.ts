@@ -86,7 +86,7 @@ vi.mock('react', async (importOriginal) => ({ ...await importOriginal<typeof imp
 vi.mock('../src/client/api.ts', () => ({
   fetchStatus: vi.fn(), fetchHead: vi.fn(),
   requestCreateBranch: vi.fn(), requestDeleteBranch: vi.fn(), requestFetch: vi.fn(),
-  requestInspectWorktree: vi.fn(), requestMergeCleanupWorktree: vi.fn(),
+  requestInspectWorktree: vi.fn(), requestIntegrateBranch: vi.fn(), requestMergeCleanupWorktree: vi.fn(),
   requestRenameBranch: vi.fn(), requestRestoreBranch: vi.fn(), requestSwitch: vi.fn(),
   requestUpdate: vi.fn(), requestUpdateAbort: vi.fn(), requestWorktree: vi.fn(), requestWorktreeCutout: vi.fn(),
   requestPush: vi.fn(), requestPushPlan: vi.fn(),

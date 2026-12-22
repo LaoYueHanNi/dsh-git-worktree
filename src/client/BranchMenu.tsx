@@ -112,6 +112,7 @@ import {
   type TagTone,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { BranchIntegrateMode } from '../wire.ts'
 import { branchNameIssue } from '../normalize.ts'
 import {
   buildTree, chainExpanded, collectFolderPaths, groupKey, groupRows, syncActions, syncMark,
@@ -358,6 +359,9 @@ export interface BranchMenuProps {
    * 删除分支 after the confirm flyout; success keeps the menu open and the
    * refreshed rows drop the row. */
   onDelete: (branch: string) => void
+  /** Merge another branch into the current branch, or rebase the current branch
+   * onto it (offered on non-current branch rows in the main checkout). */
+  onIntegrate?: (branch: string, mode: BranchIntegrateMode) => void
   /** True while the create runs: the flyout freezes (input and buttons
    * disable, the Create button shows progress text). */
   busy: boolean
@@ -491,6 +495,40 @@ function ChatSendGlyph({ size = 14 }: { size?: number }) {
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path
         d="M14 2.5 L7.2 9.3 M14 2.5 L9.8 14 L7.2 9.3 L2.5 6.7 L14 2.5 Z"
+        stroke="currentColor"
+        strokeWidth={1.3}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+/** Merge glyph: incoming branch joining into the current line. */
+function MergeGlyph({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="4.5" cy="3.5" r="1.5" stroke="currentColor" strokeWidth={1.3} />
+      <circle cx="4.5" cy="12.5" r="1.5" stroke="currentColor" strokeWidth={1.3} />
+      <circle cx="11.5" cy="5.5" r="1.5" stroke="currentColor" strokeWidth={1.3} />
+      <path
+        d="M4.5 5 V11 M11.5 7 C11.5 9.6 8.5 9.5 4.5 10.5"
+        stroke="currentColor"
+        strokeWidth={1.3}
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+/** Rebase glyph: replaying commits linearly onto the target tip. */
+function RebaseGlyph({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="4.5" cy="12" r="1.5" stroke="currentColor" strokeWidth={1.3} />
+      <circle cx="11.5" cy="4" r="1.5" stroke="currentColor" strokeWidth={1.3} />
+      <path
+        d="M4.5 10.5 V7.5 C4.5 5.6 6 4 8.2 4 H10 M8.3 2.2 L10.2 4 L8.3 5.8"
         stroke="currentColor"
         strokeWidth={1.3}
         strokeLinecap="round"
@@ -636,7 +674,7 @@ const clearTooltip = (button: HTMLButtonElement): void => {
  * @returns null while closed or unplaced; otherwise the portaled card (+flyout).
  */
 export function BranchMenu({
-  open, repoPath, anchorRef, rows, currentBranch, confirm, onSelect, canCreate, canAdopt, canWorktree, onWorktree, onCutWorktree, onRemoveWorktree, inWorktree = false, onMergeCleanup, worktreeRemovalBlocked, onCreate, onRename, onDelete, busy, onFetch, fetchBusy, onUpdate, onPush, onCheckoutPr, hasRemotes, updateBusy, onClose, defaultGraph = false, branchEpoch = 0, sandboxGitWriteRestricted = false, t,
+  open, repoPath, anchorRef, rows, currentBranch, confirm, onSelect, canCreate, canAdopt, canWorktree, onWorktree, onCutWorktree, onRemoveWorktree, inWorktree = false, onMergeCleanup, worktreeRemovalBlocked, onCreate, onRename, onDelete, onIntegrate, busy, onFetch, fetchBusy, onUpdate, onPush, onCheckoutPr, hasRemotes, updateBusy, onClose, defaultGraph = false, branchEpoch = 0, sandboxGitWriteRestricted = false, t,
 }: BranchMenuProps) {
   const cardRef = useRef<HTMLDivElement>(null)
   const [sandboxNoticeDismissed, setSandboxNoticeDismissed] = useState<boolean>(getSandboxNoticeDismissed)
@@ -1817,10 +1855,11 @@ export function BranchMenu({
    * dividers (empty groups collapse automatically):
    *   Branch row:
    *     1. Check out / New branch… (checkout toggle lives inside the flyout)
-   *     2. Create worktree… (blank sessions only; cutout toggle lives inside the flyout)
-   *     3. Update / Push…
-   *     4. Copy branch name / Send to chat
-   *     5. Rename… / Delete branch (danger, always last)
+   *     2. Merge into current / Rebase current onto this (non-current branches)
+   *     3. Create worktree… (blank sessions only; cutout toggle lives inside the flyout)
+   *     4. Update / Push…
+   *     5. Copy branch name / Send to chat
+   *     6. Rename… / Delete branch (danger, always last)
    *   Worktree row:
    *     1. Go to this worktree
    *     2. Update / Push…
@@ -1971,6 +2010,38 @@ export function BranchMenu({
           run: () => { openCreate(true) },
         })
       }
+      const integrateGroup: CtxMenuItem[] = []
+      if (executable && canCreate && onIntegrate !== undefined && currentBranch !== '' && currentBranch !== 'HEAD') {
+        const targetRef = remoteNameMapRef.current.get(name) ?? name
+        integrateGroup.push(
+          {
+            id: 'merge-into-current',
+            label: t('ctxMergeIntoCurrent'),
+            title: t('ctxMergeIntoCurrentTitle', { target: targetRef, current: currentBranch }),
+            icon: <MergeGlyph size={14} />,
+            run: () => {
+              confirmRef.current?.onCancel()
+              setCreating(false)
+              setRenaming(null)
+              setCtx(null)
+              onIntegrate(targetRef, 'merge')
+            },
+          },
+          {
+            id: 'rebase-onto-branch',
+            label: t('ctxRebaseOntoBranch'),
+            title: t('ctxRebaseOntoBranchTitle', { current: currentBranch, target: targetRef }),
+            icon: <RebaseGlyph size={14} />,
+            run: () => {
+              confirmRef.current?.onCancel()
+              setCreating(false)
+              setRenaming(null)
+              setCtx(null)
+              onIntegrate(targetRef, 'rebase')
+            },
+          },
+        )
+      }
       const worktreeGroup: CtxMenuItem[] = []
       if (canWorktree) {
         worktreeGroup.push({
@@ -2048,7 +2119,7 @@ export function BranchMenu({
           })
         }
       }
-      ctxGroups.push(primaryGroup, worktreeGroup, syncGroup, utilityGroup, maintenanceGroup)
+      ctxGroups.push(primaryGroup, integrateGroup, worktreeGroup, syncGroup, utilityGroup, maintenanceGroup)
     }
   }
   const visibleCtxGroups = ctxGroups.filter(group => group.length > 0)

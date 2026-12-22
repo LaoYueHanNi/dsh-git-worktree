@@ -81,7 +81,7 @@ interface CompactCheckboxProps {
 }
 
 /** 14px checkbox styled to match the dialog's custom 14px radio controls and DSH brand token. */
-function CompactCheckbox({
+export function CompactCheckbox({
   checked,
   indeterminate = false,
   disabled = false,
@@ -149,6 +149,8 @@ export function UpdateSyncModal({
 }: UpdateSyncModalProps) {
   const isConflictView = details.kind === 'conflict' || details.kind === 'in_progress' || details.kind === 'stash_conflict'
   const isDirtyOnlyView = details.kind === 'dirty'
+  const isIntegrate = details.source === 'integrate'
+  const isCheckout = details.source === 'checkout'
 
   const [divergedChoice, setDivergedChoice] = useState<DivergedChoice>('rebase')
   const [dirtyChoice, setDirtyChoice] = useState<DirtyChoice>('autostash')
@@ -234,8 +236,15 @@ export function UpdateSyncModal({
 
   const allResolved = isConflictView && unresolvedFiles.length === 0
   const hasActiveOp = details.kind !== 'stash_conflict'
-  const titleText = isConflictView ? t('updateModal.titleConflicts') : t('updateModal.titleUpdate')
+  const titleText = isConflictView
+    ? t('updateModal.titleConflicts')
+    : isIntegrate
+      ? (operation === 'rebase' ? t('updateModal.titleIntegrateRebase') : t('updateModal.titleIntegrateMerge'))
+      : t('updateModal.titleUpdate')
   const a11yTitle = `${titleText} · ${repoName}`
+  const theirsActionLabel = isIntegrate || isCheckout ? t('updateModal.acceptTheirsIncoming') : t('updateModal.acceptTheirs')
+  const theirsStatusLabel = isIntegrate || isCheckout ? t('updateModal.statusTheirsIncoming') : t('updateModal.statusTheirs')
+  const stashResolvedLabel = isCheckout ? t('updateModal.checkoutStashResolved') : t('updateModal.stashAllResolved')
 
   const dialogClassName = isConflictView
     ? `${css.dialog ?? ''} ${css.dialogConflicts ?? ''}`.trim()
@@ -364,7 +373,9 @@ export function UpdateSyncModal({
     if (isDirtyOnlyView) {
       const submitLabel = dirtyChoice === 'agent'
         ? t('updateModal.submitAgent')
-        : t('updateModal.submitDirtyAutostash')
+        : isIntegrate
+          ? (operation === 'rebase' ? t('updateModal.submitDirtyIntegrateRebase') : t('updateModal.submitDirtyIntegrateMerge'))
+          : t('updateModal.submitDirtyAutostash')
       return (
         <footer className={`${css.footer} ${css.footerEnd}`}>
           <Button size="sm" variant="ghost" disabled={busy} onClick={close}>
@@ -376,7 +387,7 @@ export function UpdateSyncModal({
             disabled={busy}
             onClick={() => {
               if (dirtyChoice === 'agent') onHandoffAgent(promptText)
-              else onExecute('ff-only', true)
+              else onExecute(isIntegrate ? operation : 'ff-only', true)
             }}
           >
             {busy ? t('updateModal.busy') : submitLabel}
@@ -441,14 +452,24 @@ export function UpdateSyncModal({
         <div className={css.mapping}>
           <div className={css.branchPair}>
             <IconBranchOutlineRegular size={14} />
-            <span className={css.branchName} title={branch}>{branch}</span>
-            <span className={css.arrow} aria-hidden="true">←</span>
-            <span className={css.upstreamName} title={upstream}>{upstream}</span>
+            {isCheckout ? (
+              <>
+                <span className={css.upstreamName} title={upstream}>{upstream}</span>
+                <span className={css.arrow} aria-hidden="true">→</span>
+                <span className={css.branchName} title={branch}>{branch}</span>
+              </>
+            ) : (
+              <>
+                <span className={css.branchName} title={branch}>{branch}</span>
+                <span className={css.arrow} aria-hidden="true">←</span>
+                <span className={css.upstreamName} title={upstream}>{upstream}</span>
+              </>
+            )}
           </div>
           {isConflictView ? (
             <span className={`${css.conflictStatus} ${allResolved ? css.conflictStatusDone : ''}`}>
               {allResolved
-                ? (hasActiveOp ? t('updateModal.conflictAllResolved') : t('updateModal.stashAllResolved'))
+                ? (hasActiveOp ? t('updateModal.conflictAllResolved') : stashResolvedLabel)
                 : t('updateModal.conflictRemaining', { n: unresolvedFiles.length })}
             </span>
           ) : (
@@ -481,7 +502,7 @@ export function UpdateSyncModal({
                 <div className={css.conflictRows}>
                   {conflictRows.length === 0 ? (
                     <div className={css.conflictEmpty}>
-                      {hasActiveOp ? t('updateModal.conflictAllResolved') : t('updateModal.stashAllResolved')}
+                      {hasActiveOp ? t('updateModal.conflictAllResolved') : stashResolvedLabel}
                     </div>
                   ) : (
                     conflictRows.map(row => {
@@ -509,7 +530,7 @@ export function UpdateSyncModal({
                             <span className={css.statusConflict}>{t('updateModal.statusConflict')}</span>
                           ) : (
                             <span className={css.statusResolved}>
-                              {row.status === 'ours' ? t('updateModal.statusOurs') : t('updateModal.statusTheirs')}
+                              {row.status === 'ours' ? t('updateModal.statusOurs') : theirsStatusLabel}
                             </span>
                           )}
                         </div>
@@ -536,7 +557,7 @@ export function UpdateSyncModal({
                   disabled={busy || selectedFiles.length === 0}
                   onClick={() => { onResolveFiles(selectedFiles, 'theirs') }}
                 >
-                  {t('updateModal.acceptTheirs')}
+                  {theirsActionLabel}
                 </Button>
                 <div className={css.actionDivider} aria-hidden="true" />
                 <Button
@@ -586,10 +607,18 @@ export function UpdateSyncModal({
                 />
                 <div className={css.radioContent}>
                   <div className={css.radioHead}>
-                    <span className={css.radioTitle}>{t('updateModal.optionDirtyAutostash')}</span>
+                    <span className={css.radioTitle}>
+                      {isIntegrate
+                        ? (operation === 'rebase' ? t('updateModal.optionDirtyIntegrateRebase') : t('updateModal.optionDirtyIntegrateMerge'))
+                        : t('updateModal.optionDirtyAutostash')}
+                    </span>
                     <span className={css.radioTag}>--autostash</span>
                   </div>
-                  <p className={css.radioDesc}>{t('updateModal.optionDirtyAutostashDesc', { n: details.dirty })}</p>
+                  <p className={css.radioDesc}>
+                    {isIntegrate
+                      ? t('updateModal.optionDirtyIntegrateDesc', { n: details.dirty, op: opLabel, target: upstream })
+                      : t('updateModal.optionDirtyAutostashDesc', { n: details.dirty })}
+                  </p>
                 </div>
               </label>
 
@@ -611,7 +640,7 @@ export function UpdateSyncModal({
                 </div>
               </label>
             </div>
-            {renderDangerReset()}
+            {!isIntegrate && renderDangerReset()}
           </>
         ) : (
           <>

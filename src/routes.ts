@@ -6,7 +6,7 @@
 import { basename, dirname, join, resolve } from 'node:path'
 import { mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { runPostCreateCopy, type CopyFilesSeams } from './copy-files.js'
-import { abortUpdate, addWorktree, addWorktreeAtCommit, addWorktreeCutout, appendWorktreeExclude, CancelledError, carryUncommittedChanges, continueUpdate, countBranchAheadOfHead, createBranch, cutoutBranchName, deleteBranchWithOid, fastForwardMergeBranch, fetchAll, fetchRefToTip, fsDirExists, fsExcludeSeams, GitError, inspectWorktree, isAbsoluteDir, isBranchMergedIntoHead, listRemotes, probeRemoteRef, probeRepo, probeWorkspaceGit, randomCutoutBranchName, readWorktreePrSha, removeWorktree, renameBranch, resolveBranch, resolveUpdateConflicts, restoreBranch, runPostCreateCommand, switchBranch, updateBranch, updateCleanWorktreeToCommit, UpdateRecoveryError, writeWorktreeBaseBranch, writeWorktreePrSha, type DirExists, type ExcludeSeams, type Exec, type LiveRun } from './git.js'
+import { abortUpdate, addWorktree, addWorktreeAtCommit, addWorktreeCutout, appendWorktreeExclude, CancelledError, carryUncommittedChanges, CheckoutDirtyError, continueUpdate, countBranchAheadOfHead, createBranch, cutoutBranchName, deleteBranchWithOid, fastForwardMergeBranch, fetchAll, fetchRefToTip, fsDirExists, fsExcludeSeams, GitError, inspectWorktree, integrateBranch, isAbsoluteDir, isBranchMergedIntoHead, listRemotes, probeRemoteRef, probeRepo, probeWorkspaceGit, randomCutoutBranchName, readWorktreePrSha, removeWorktree, renameBranch, resolveBranch, resolveUpdateConflicts, restoreBranch, runPostCreateCommand, switchBranchWithStrategy, updateBranch, updateCleanWorktreeToCommit, UpdateRecoveryError, writeWorktreeBaseBranch, writeWorktreePrSha, type DirExists, type ExcludeSeams, type Exec, type LiveRun } from './git.js'
 import { readCheckedOutBranch } from './head.js'
 import { HistoryCancelledError, invalidateAuthorCache, readAuthors, readHistory, readCommit } from './history.js'
 import { classifyRemotes, fetchPrMeta, formatPrBaseLabel, loadPrContext, PrResolutionError, resolvePrTarget, type ForgeServiceLike } from './pr.js'
@@ -16,7 +16,7 @@ import { isAbsoluteConfigPath, sanitizeBranchDir } from './normalize.js'
 import { createProgressReader } from './progress.js'
 import { resolveRootDir } from './settings.js'
 import type {
-  ArmDeferredWorktreeBody, CreateBranchBody, CreateBranchResult, CreateWorktreeBody, CreateWorktreeResult, DeferredPrCheckoutSpec, DeferredWorktreeActionBody, DeferredWorktreePhase, DeferredWorktreeSnapshot, DeferredWorktreeSpec, DeleteBranchBody, DeleteBranchResult, EnsureDirectoryBody, EnsureDirectoryResult, FetchBody, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeBody, InspectWorktreeResult, MergeCleanupBody, MergeCleanupResult, PathExistsResult, PushBody, PushPlan, PushPreview, PushPreviewBody, PushResult, PushPlanBody, PurgeDirectoryBody, PurgeDirectoryResult, RemoveWorktreeBody, RemoveWorktreeResult, RenameBranchBody, RenameBranchResult, RepoStatus, RestoreBranchBody, RestoreBranchResult, RouteError, SetSessionDirectoryBody, SetSessionDirectoryResult, SwitchBody, SwitchResult, SyncEvent, UpdateAbortBody, UpdateAbortResult, UpdateBody, UpdateConflictSide, UpdateContinueBody, UpdateContinueResult, UpdateInProgressOp, UpdateResolveBody, UpdateResolveResult, UpdateResult, UpdateStrategy, WorktreesAllResult,
+  ArmDeferredWorktreeBody, BranchIntegrateBody, BranchIntegrateMode, BranchIntegrateResult, CreateBranchBody, CreateBranchResult, CreateWorktreeBody, CreateWorktreeResult, DeferredPrCheckoutSpec, DeferredWorktreeActionBody, DeferredWorktreePhase, DeferredWorktreeSnapshot, DeferredWorktreeSpec, DeleteBranchBody, DeleteBranchResult, EnsureDirectoryBody, EnsureDirectoryResult, FetchBody, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeBody, InspectWorktreeResult, MergeCleanupBody, MergeCleanupResult, PathExistsResult, PushBody, PushPlan, PushPreview, PushPreviewBody, PushResult, PushPlanBody, PurgeDirectoryBody, PurgeDirectoryResult, RemoveWorktreeBody, RemoveWorktreeResult, RenameBranchBody, RenameBranchResult, RepoStatus, RestoreBranchBody, RestoreBranchResult, RouteError, SetSessionDirectoryBody, SetSessionDirectoryResult, SwitchBody, SwitchResult, SwitchStrategy, SyncEvent, UpdateAbortBody, UpdateAbortResult, UpdateBody, UpdateConflictSide, UpdateContinueBody, UpdateContinueResult, UpdateInProgressOp, UpdateResolveBody, UpdateResolveResult, UpdateResult, UpdateStrategy, WorktreesAllResult,
 } from './wire.js'
 import type { DeferredCreateOutcome, DeferredWorktreeCoordinator } from './deferred-worktree.js'
 
@@ -742,25 +742,111 @@ export async function handleCreateWorktree(deps: RouteDeps, body: unknown): Prom
   }
 }
 
+const VALID_SWITCH_STRATEGIES = new Set<SwitchStrategy>(['normal', 'smart', 'force'])
+const VALID_INTEGRATE_MODES = new Set<BranchIntegrateMode>(['merge', 'rebase'])
+
 /**
- * POST /switch 鈥?in-place branch switch of the main checkout.
+ * POST /switch — in-place branch switch of the main checkout.
+ * Supports optional `strategy`: `normal` (default), `smart` (stash -> switch -> pop),
+ * or `force` (`switch --force`). Dirty refusals under `normal` return 409 with
+ * structured `checkout` details; smart-checkout pop conflicts return 409 with
+ * `update` (`stash_conflict`) so the UI enters the shared conflict resolver.
  * @param deps - host dependencies.
  * @param body - parsed request body.
  */
 export async function handleSwitch(deps: RouteDeps, body: unknown): Promise<RouteOutcome> {
-  const parsed = readBody<SwitchBody>(body, ['repoPath', 'branch'])
+  const parsed = readBody<SwitchBody>(body, ['repoPath', 'branch'], [], ['strategy'])
   if (isOutcome(parsed)) return parsed
-  const { repoPath, branch } = parsed
+  const { repoPath, branch, strategy } = parsed
   if (!isAbsoluteDir(repoPath)) return fail(400, '"repoPath" must be an absolute directory')
   if (branch.trim() === '') return fail(400, '"branch" must be non-empty')
+  if (strategy !== undefined && !VALID_SWITCH_STRATEGIES.has(strategy)) {
+    return fail(400, 'body key "strategy" must be one of normal, smart, force')
+  }
   try {
     const facts = await probeRepo(deps.exec, repoPath, deps.dirExists)
     if (facts === undefined) return fail(400, `"${repoPath}" is not inside a git repository`)
-    const switched = await switchBranch(deps.exec, facts.repoRoot, branch)
-    const result: SwitchResult = { branch: switched }
+    const outcome = await switchBranchWithStrategy(deps.exec, facts.repoRoot, branch, {
+      ...(strategy === undefined ? {} : { strategy }),
+    })
+    const result: SwitchResult = {
+      branch: outcome.branch,
+      ...(outcome.stashed === true ? { stashed: true } : {}),
+    }
     return { status: 200, body: result }
   } catch (error) {
+    if (error instanceof CheckoutDirtyError) {
+      return {
+        status: 409,
+        body: {
+          error: error.message,
+          code: 'checkout_dirty',
+          checkout: error.details,
+        },
+      }
+    }
+    if (error instanceof UpdateRecoveryError) {
+      return {
+        status: error.httpStatus,
+        body: {
+          error: error.message,
+          code: `update_${error.details.kind}`,
+          update: error.details,
+        },
+      }
+    }
     if (error instanceof GitError) return gitFailure(error)
+    return fail(500, error instanceof Error ? error.message : String(error))
+  }
+}
+
+/**
+ * POST /branch-integrate — merge another branch into the current checkout or
+ * rebase the current branch onto it. Recoverable failures (dirty working tree,
+ * conflicts, unfinished merge/rebase, autostash conflict) return the same
+ * structured `update` payload as POST /update so the client reuses the unified
+ * conflict resolution & Agent handoff modal.
+ * @param deps - host dependencies.
+ * @param body - parsed request body: `{ repoPath, branch, mode, autostash? }`.
+ */
+export async function handleIntegrateBranch(deps: RouteDeps, body: unknown): Promise<RouteOutcome> {
+  const parsed = readBody<BranchIntegrateBody>(body, ['repoPath', 'branch', 'mode'], ['autostash'])
+  if (isOutcome(parsed)) return parsed
+  const { repoPath, branch, mode, autostash } = parsed
+  if (!isAbsoluteDir(repoPath)) return fail(400, '"repoPath" must be an absolute directory')
+  if (branch.trim() === '') return fail(400, '"branch" must be non-empty')
+  if (branch.startsWith('-')) return fail(400, '"branch" must not start with "-"')
+  if (!VALID_INTEGRATE_MODES.has(mode)) {
+    return fail(400, 'body key "mode" must be "merge" or "rebase"')
+  }
+  try {
+    const facts = await probeRepo(deps.exec, repoPath, deps.dirExists)
+    if (facts === undefined) return fail(400, `"${repoPath}" is not inside a git repository`)
+    const outcome = await integrateBranch(deps.exec, facts.toplevel, branch, mode, {
+      ...(autostash === true ? { autostash: true } : {}),
+    })
+    const result: BranchIntegrateResult = {
+      branch: outcome.branch,
+      target: outcome.target,
+      mode: outcome.mode,
+      updated: outcome.updated,
+    }
+    return { status: 200, body: result }
+  } catch (error) {
+    if (error instanceof UpdateRecoveryError) {
+      return {
+        status: error.httpStatus,
+        body: {
+          error: error.message,
+          code: `update_${error.details.kind}`,
+          update: error.details,
+        },
+      }
+    }
+    if (error instanceof GitError) return gitFailure(error)
+    if (error instanceof Error && (error.message.includes('HEAD is detached') || error.message.includes('onto itself'))) {
+      return fail(400, error.message)
+    }
     return fail(500, error instanceof Error ? error.message : String(error))
   }
 }
