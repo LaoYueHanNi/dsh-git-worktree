@@ -32,15 +32,31 @@ export function buildUpdateAgentPrompt(
   const fileList = files.map(file => `  - ${file}`).join('\n')
 
   if (details.kind === 'conflict' || details.kind === 'in_progress') {
-    const op = details.operation === 'rebase' ? 'rebase' : 'merge'
-    const opLabel = op === 'rebase' ? t('updateModal.opRebase') : t('updateModal.opMerge')
-    const continueCmd = op === 'rebase' ? 'git rebase --continue' : 'git commit'
-    const header = source === 'integrate'
-      ? t('updatePrompt.integrateConflictIntro', { op: opLabel })
-      : t('updatePrompt.conflictIntro', { op: opLabel })
-    const branchLine = source === 'integrate'
-      ? t('updatePrompt.integrateBranchLine', { branch, target: upstream })
-      : t('updatePrompt.branchLine', { branch, upstream })
+    const op = details.operation ?? 'merge'
+    const opLabel = op === 'rebase'
+      ? t('updateModal.opRebase')
+      : op === 'cherry-pick'
+        ? t('updateModal.opCherryPick')
+        : op === 'revert'
+          ? t('updateModal.opRevert')
+          : t('updateModal.opMerge')
+    const continueCmd = op === 'rebase'
+      ? 'git rebase --continue'
+      : op === 'cherry-pick'
+        ? 'git cherry-pick --continue'
+        : op === 'revert'
+          ? 'git revert --continue'
+          : 'git commit'
+    const header = source === 'commit'
+      ? t('updatePrompt.commitConflictIntro', { op: opLabel })
+      : source === 'integrate'
+        ? t('updatePrompt.integrateConflictIntro', { op: opLabel })
+        : t('updatePrompt.conflictIntro', { op: opLabel })
+    const branchLine = source === 'commit'
+      ? t('updatePrompt.commitTargetLine', { branch, target: upstream })
+      : source === 'integrate'
+        ? t('updatePrompt.integrateBranchLine', { branch, target: upstream })
+        : t('updatePrompt.branchLine', { branch, upstream })
     const lines = [
       header,
       t('updatePrompt.cwdLine', { cwd }),

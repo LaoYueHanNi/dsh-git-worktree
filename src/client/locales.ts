@@ -573,6 +573,48 @@ export type GitWorktreeKey =
   | 'updatePrompt.smartCheckoutDirtyIntro'
   | 'updatePrompt.smartCheckoutBlockedFiles'
   | 'updatePrompt.smartCheckoutDirtyAsk'
+  | 'graphAllBranches'
+  | 'graphAllBranchesTitle'
+  | 'graphCherryPick'
+  | 'graphRevertCommit'
+  | 'graphResetCurrentHere'
+  | 'graphUndoCommit'
+  | 'graphUndoCommitTitle'
+  | 'graphCreateTag'
+  | 'cherryPickDone'
+  | 'revertDone'
+  | 'resetDone'
+  | 'undoCommitDone'
+  | 'createTagDone'
+  | 'updateModal.opCherryPick'
+  | 'updateModal.opRevert'
+  | 'updateModal.continueCherryPickBtn'
+  | 'updateModal.continueRevertBtn'
+  | 'updateDoneCherryPick'
+  | 'updateDoneRevert'
+  | 'updatePrompt.commitConflictIntro'
+  | 'updatePrompt.commitTargetLine'
+  | 'resetModal.title'
+  | 'resetModal.sectionMode'
+  | 'resetModal.modeGroupAria'
+  | 'resetModal.soft'
+  | 'resetModal.softDesc'
+  | 'resetModal.mixed'
+  | 'resetModal.mixedDesc'
+  | 'resetModal.hard'
+  | 'resetModal.hardDesc'
+  | 'resetModal.hardWarn'
+  | 'resetModal.hardAck'
+  | 'resetModal.confirm'
+  | 'resetModal.confirmHard'
+  | 'tagModal.title'
+  | 'tagModal.nameLabel'
+  | 'tagModal.namePlaceholder'
+  | 'tagModal.nameBad'
+  | 'tagModal.messageLabel'
+  | 'tagModal.messagePlaceholder'
+  | 'tagModal.confirm'
+  | 'tagModal.busy'
 
 /** English dictionary — complete by construction. */
 export const en: Record<GitWorktreeKey, string> = {
@@ -1143,6 +1185,48 @@ export const en: Record<GitWorktreeKey, string> = {
   'updatePrompt.smartCheckoutDirtyIntro': 'Please help check out the target branch safely (uncommitted changes blocked switching):',
   'updatePrompt.smartCheckoutBlockedFiles': '- Blocking files ({n}):',
   'updatePrompt.smartCheckoutDirtyAsk': 'Please inspect `git status` and `git diff`, decide whether to commit or stash the local changes, check out {target} safely, and restore edits cleanly. Ask me before discarding any work.',
+  graphAllBranches: 'All branches',
+  graphAllBranchesTitle: 'Show commits across all local and remote branches',
+  graphCherryPick: 'Cherry-Pick',
+  graphRevertCommit: 'Revert commit',
+  graphResetCurrentHere: 'Reset current branch to here…',
+  graphUndoCommit: 'Undo commit',
+  graphUndoCommitTitle: 'Soft-reset to the parent commit, keeping changes staged',
+  graphCreateTag: 'New tag…',
+  cherryPickDone: 'Cherry-picked {sha} onto {branch}',
+  revertDone: 'Reverted commit {sha}',
+  resetDone: 'Reset {branch} to {sha} ({mode})',
+  undoCommitDone: 'Undid last commit; changes are kept in the staging area',
+  createTagDone: 'Created tag {tag}',
+  'updateModal.opCherryPick': 'Cherry-Pick',
+  'updateModal.opRevert': 'Revert',
+  'updateModal.continueCherryPickBtn': 'Continue cherry-pick',
+  'updateModal.continueRevertBtn': 'Continue revert',
+  updateDoneCherryPick: 'Completed cherry-pick on {branch}',
+  updateDoneRevert: 'Completed revert on {branch}',
+  'updatePrompt.commitConflictIntro': 'Please help resolve the Git {op} conflict on this commit:',
+  'updatePrompt.commitTargetLine': '- Target: current branch {branch} ← commit {target}',
+  'resetModal.title': 'Reset current branch',
+  'resetModal.sectionMode': 'Reset mode',
+  'resetModal.modeGroupAria': 'Git reset mode',
+  'resetModal.soft': 'Soft',
+  'resetModal.softDesc': 'Move the branch pointer only; keep all changes staged.',
+  'resetModal.mixed': 'Mixed',
+  'resetModal.mixedDesc': 'Keep working-tree edits and unstage index changes (Git default).',
+  'resetModal.hard': 'Hard',
+  'resetModal.hardDesc': 'Discard all staged and unstaged changes in the working tree.',
+  'resetModal.hardWarn': 'Running git reset --hard {sha} permanently discards uncommitted staged and working-tree edits.',
+  'resetModal.hardAck': 'Discard uncommitted local changes',
+  'resetModal.confirm': 'Reset',
+  'resetModal.confirmHard': 'Hard reset',
+  'tagModal.title': 'New tag',
+  'tagModal.nameLabel': 'Tag name',
+  'tagModal.namePlaceholder': 'e.g. v1.2.0',
+  'tagModal.nameBad': 'Git will not accept this tag name',
+  'tagModal.messageLabel': 'Message (optional)',
+  'tagModal.messagePlaceholder': 'Leave blank for a lightweight tag, or add text for an annotated tag',
+  'tagModal.confirm': 'Create tag',
+  'tagModal.busy': 'Creating…',
 }
 
 /** 中文词典。 */
@@ -1714,4 +1798,46 @@ export const zh: Record<GitWorktreeKey, string> = {
   'updatePrompt.smartCheckoutDirtyIntro': '请协助安全检出到目标分支（当前工作区未提交改动阻挡切换）：',
   'updatePrompt.smartCheckoutBlockedFiles': '- 冲突阻挡文件（{n} 个）：',
   'updatePrompt.smartCheckoutDirtyAsk': '请先查看 `git status` 和 `git diff`，评估这些未提交改动应先提交、暂存（stash）还是整理，再安全检出到 {target} 并妥善恢复改动。在丢弃任何工作区改动前请先向我确认。',
+  graphAllBranches: '全部分支',
+  graphAllBranchesTitle: '切换查看全部本地与远程分支提交历史',
+  graphCherryPick: '拣选到当前分支 (Cherry-Pick)',
+  graphRevertCommit: '还原此提交 (Revert)',
+  graphResetCurrentHere: '重置当前分支到此提交…',
+  graphUndoCommit: '撤销最近提交',
+  graphUndoCommitTitle: '软重置到父提交，所有改动保留在暂存区',
+  graphCreateTag: '新建标签…',
+  cherryPickDone: '已拣选提交 {sha} 到 {branch}',
+  revertDone: '已还原提交 {sha}',
+  resetDone: '已将 {branch} 重置到 {sha}（{mode}）',
+  undoCommitDone: '已撤销最近提交，改动已保留在暂存区',
+  createTagDone: '已创建标签 {tag}',
+  'updateModal.opCherryPick': '拣选',
+  'updateModal.opRevert': '还原',
+  'updateModal.continueCherryPickBtn': '继续拣选',
+  'updateModal.continueRevertBtn': '继续还原',
+  updateDoneCherryPick: '已完成拣选并更新 {branch}',
+  updateDoneRevert: '已完成还原并更新 {branch}',
+  'updatePrompt.commitConflictIntro': '请协助解决提交 {op} 产生的 Git 冲突：',
+  'updatePrompt.commitTargetLine': '- 目标提交：当前分支 {branch} ← 提交 {target}',
+  'resetModal.title': '重置当前分支',
+  'resetModal.sectionMode': '重置模式',
+  'resetModal.modeGroupAria': 'Git 重置模式',
+  'resetModal.soft': 'Soft（软重置）',
+  'resetModal.softDesc': '仅移动分支指针，所有改动保留在暂存区。',
+  'resetModal.mixed': 'Mixed（混合重置）',
+  'resetModal.mixedDesc': '保留工作区修改，清空暂存区（Git 默认）。',
+  'resetModal.hard': 'Hard（硬重置）',
+  'resetModal.hardDesc': '丢弃暂存区与工作区的所有未提交改动。',
+  'resetModal.hardWarn': '执行 git reset --hard {sha} 将永久丢弃当前工作区与暂存区的未提交改动，无法通过常规方式找回。',
+  'resetModal.hardAck': '确认放弃未提交改动',
+  'resetModal.confirm': '重置',
+  'resetModal.confirmHard': '强制重置',
+  'tagModal.title': '新建标签',
+  'tagModal.nameLabel': '标签名称',
+  'tagModal.namePlaceholder': '例如 v1.2.0',
+  'tagModal.nameBad': 'Git 不接受该标签名称',
+  'tagModal.messageLabel': '标签说明（可选）',
+  'tagModal.messagePlaceholder': '留空创建轻量标签，填写则创建附注标签',
+  'tagModal.confirm': '创建标签',
+  'tagModal.busy': '创建中…',
 }

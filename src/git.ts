@@ -11,7 +11,7 @@ import { appendFile, copyFile, mkdir, readFile, rm, stat, writeFile } from 'node
 import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { generateRandomBranchName, localBranchName } from './normalize.js'
 import { stripProgress } from './progress.js'
-import type { BranchEntry, BranchIntegrateMode, CheckoutFailureDetails, SwitchStrategy, UpdateFailureDetails, UpdateFailureSource, UpdateInProgressOp, UpdateStrategy, WorktreeEntry, WorkspaceGitFacts } from './wire.js'
+import type { BranchEntry, BranchIntegrateMode, CheckoutFailureDetails, CommitResetMode, SwitchStrategy, UpdateFailureDetails, UpdateFailureSource, UpdateInProgressOp, UpdateStrategy, WorktreeEntry, WorkspaceGitFacts } from './wire.js'
 
 /** One process result as the seam reports it. */
 export interface ExecResult {
@@ -1303,6 +1303,12 @@ export async function detectInProgressUpdateOp(
   if (pathExists(join(gitDir, 'MERGE_HEAD'))) {
     return 'merge'
   }
+  if (pathExists(join(gitDir, 'CHERRY_PICK_HEAD'))) {
+    return 'cherry-pick'
+  }
+  if (pathExists(join(gitDir, 'REVERT_HEAD'))) {
+    return 'revert'
+  }
   return undefined
 }
 
@@ -1705,7 +1711,7 @@ export async function abortUpdate(
   const detected = await detectInProgressUpdateOp(exec, cwd, pathExists, true)
   const operation = detected ?? expectedOp
   if (operation === undefined) {
-    throw new Error('No merge or rebase is currently in progress')
+    throw new Error('No merge, rebase, cherry-pick, or revert is currently in progress')
   }
   await git(exec, cwd, [operation, '--abort'])
   const branch = (await gitMaybe(exec, cwd, ['branch', '--show-current']))?.trim() ?? ''
@@ -1813,7 +1819,7 @@ export async function continueUpdate(
   const detected = await detectInProgressUpdateOp(exec, cwd, pathExists, true)
   const operation = detected ?? expectedOp
   if (operation === undefined) {
-    throw new Error('No merge or rebase is currently in progress')
+    throw new Error('No merge, rebase, cherry-pick, or revert is currently in progress')
   }
 
   const pending = await listConflictedFiles(exec, cwd)
@@ -1828,7 +1834,11 @@ export async function continueUpdate(
 
   const args = operation === 'rebase'
     ? ['-c', 'core.editor=:', '-c', 'sequence.editor=:', 'rebase', '--continue']
-    : ['-c', 'core.editor=:', 'commit', '--no-edit']
+    : operation === 'cherry-pick'
+      ? ['-c', 'core.editor=:', 'cherry-pick', '--continue']
+      : operation === 'revert'
+        ? ['-c', 'core.editor=:', 'revert', '--continue']
+        : ['-c', 'core.editor=:', 'commit', '--no-edit']
 
   try {
     await git(exec, cwd, args, { GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' })
@@ -1847,6 +1857,161 @@ export async function continueUpdate(
 
   const branch = (await gitMaybe(exec, cwd, ['branch', '--show-current']))?.trim() ?? ''
   return { completed: true, operation, branch }
+}
+
+const FULL_COMMIT_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
+
+/**
+ * Cherry-pick a single commit onto the current checkout (`git cherry-pick <oid>`).
+ * Conflicts preserve the cherry-pick state and raise {@link UpdateRecoveryError}
+ * (`conflict`, 409, `operation: 'cherry-pick'`) so the unified conflict resolver
+ * handles resolution, abort, continue, and Agent handoff.
+ */
+export async function cherryPickCommit(
+  exec: Exec,
+  cwd: string,
+  oid: string,
+  pathExists: (path: string) => boolean = existsSync,
+): Promise<{ branch: string; oid: string; headOid: string }> {
+  if (!FULL_COMMIT_OID.test(oid)) throw new Error('Invalid commit OID')
+  const existingOp = await detectInProgressUpdateOp(exec, cwd, pathExists)
+  if (existingOp !== undefined) {
+    const ctx = await inspectUpdateContext(exec, cwd, pathExists)
+    throw new UpdateRecoveryError(
+      `A git ${existingOp} is already in progress; resolve conflicts or abort before cherry-picking.`,
+      buildFailureDetails('in_progress', { ...ctx, upstream: oid.slice(0, 7) }, { source: 'commit', operation: existingOp }),
+      409,
+    )
+  }
+
+  try {
+    await git(exec, cwd, ['-c', 'core.editor=:', 'cherry-pick', oid], { GIT_EDITOR: 'true' })
+  } catch (error) {
+    if (!(error instanceof GitError)) throw error
+    const ctx = await inspectUpdateContext(exec, cwd, pathExists)
+    if (ctx.inProgressOp !== undefined || ctx.conflictedFiles.length > 0) {
+      throw new UpdateRecoveryError(
+        error.message,
+        buildFailureDetails('conflict', { ...ctx, upstream: oid.slice(0, 7) }, {
+          source: 'commit',
+          operation: ctx.inProgressOp ?? 'cherry-pick',
+        }),
+        409,
+      )
+    }
+    throw error
+  }
+
+  const [branchRaw, headOid] = await Promise.all([
+    gitMaybe(exec, cwd, ['branch', '--show-current']),
+    git(exec, cwd, ['rev-parse', 'HEAD']),
+  ])
+  return { branch: branchRaw?.trim() ?? '', oid, headOid: headOid.trim() }
+}
+
+/**
+ * Revert a single commit on the current checkout (`git revert --no-edit <oid>`).
+ * Merge commits automatically pass `-m 1` (first-parent mainline view).
+ * Conflicts preserve `REVERT_HEAD` and raise {@link UpdateRecoveryError}.
+ */
+export async function revertCommit(
+  exec: Exec,
+  cwd: string,
+  oid: string,
+  pathExists: (path: string) => boolean = existsSync,
+): Promise<{ branch: string; oid: string; headOid: string }> {
+  if (!FULL_COMMIT_OID.test(oid)) throw new Error('Invalid commit OID')
+  const existingOp = await detectInProgressUpdateOp(exec, cwd, pathExists)
+  if (existingOp !== undefined) {
+    const ctx = await inspectUpdateContext(exec, cwd, pathExists)
+    throw new UpdateRecoveryError(
+      `A git ${existingOp} is already in progress; resolve conflicts or abort before reverting.`,
+      buildFailureDetails('in_progress', { ...ctx, upstream: oid.slice(0, 7) }, { source: 'commit', operation: existingOp }),
+      409,
+    )
+  }
+
+  const parentsLine = (await safeGitMaybe(exec, cwd, ['rev-list', '--parents', '-n', '1', oid]))?.trim() ?? ''
+  const parentCount = Math.max(0, parentsLine.split(/\s+/).filter(Boolean).length - 1)
+  const revertArgs = parentCount > 1
+    ? ['-c', 'core.editor=:', 'revert', '--no-edit', '-m', '1', oid]
+    : ['-c', 'core.editor=:', 'revert', '--no-edit', oid]
+
+  try {
+    await git(exec, cwd, revertArgs, { GIT_EDITOR: 'true' })
+  } catch (error) {
+    if (!(error instanceof GitError)) throw error
+    const ctx = await inspectUpdateContext(exec, cwd, pathExists)
+    if (ctx.inProgressOp !== undefined || ctx.conflictedFiles.length > 0) {
+      throw new UpdateRecoveryError(
+        error.message,
+        buildFailureDetails('conflict', { ...ctx, upstream: oid.slice(0, 7) }, {
+          source: 'commit',
+          operation: ctx.inProgressOp ?? 'revert',
+        }),
+        409,
+      )
+    }
+    throw error
+  }
+
+  const [branchRaw, headOid] = await Promise.all([
+    gitMaybe(exec, cwd, ['branch', '--show-current']),
+    git(exec, cwd, ['rev-parse', 'HEAD']),
+  ])
+  return { branch: branchRaw?.trim() ?? '', oid, headOid: headOid.trim() }
+}
+
+/**
+ * Reset the current checkout to a target commit (`git reset --soft|--mixed|--hard <oid>`).
+ */
+export async function resetBranchToCommit(
+  exec: Exec,
+  cwd: string,
+  oid: string,
+  mode: CommitResetMode,
+  pathExists: (path: string) => boolean = existsSync,
+): Promise<{ branch: string; oid: string; mode: CommitResetMode }> {
+  if (!FULL_COMMIT_OID.test(oid)) throw new Error('Invalid commit OID')
+  const existingOp = await detectInProgressUpdateOp(exec, cwd, pathExists)
+  if (existingOp !== undefined) {
+    const ctx = await inspectUpdateContext(exec, cwd, pathExists)
+    throw new UpdateRecoveryError(
+      `A git ${existingOp} is already in progress; resolve conflicts or abort before resetting.`,
+      buildFailureDetails('in_progress', { ...ctx, upstream: oid.slice(0, 7) }, { source: 'commit', operation: existingOp }),
+      409,
+    )
+  }
+
+  await git(exec, cwd, ['reset', `--${mode}`, oid])
+  const branch = (await gitMaybe(exec, cwd, ['branch', '--show-current']))?.trim() ?? ''
+  return { branch, oid, mode }
+}
+
+/**
+ * Create a lightweight (`git tag <name> <oid>`) or annotated
+ * (`git tag -a <name> -m <message> <oid>`) tag on a commit.
+ */
+export async function createTag(
+  exec: Exec,
+  cwd: string,
+  name: string,
+  oid: string,
+  message?: string,
+): Promise<{ tag: string; oid: string; annotated: boolean }> {
+  const trimmedName = name.trim()
+  if (trimmedName === '' || trimmedName.startsWith('-')) {
+    throw new Error('Invalid tag name')
+  }
+  if (!FULL_COMMIT_OID.test(oid)) throw new Error('Invalid commit OID')
+  await git(exec, cwd, ['check-ref-format', `refs/tags/${trimmedName}`])
+  const trimmedMessage = message?.trim() ?? ''
+  if (trimmedMessage !== '') {
+    await git(exec, cwd, ['tag', '-a', trimmedName, '-m', trimmedMessage, oid])
+    return { tag: trimmedName, oid, annotated: true }
+  }
+  await git(exec, cwd, ['tag', trimmedName, oid])
+  return { tag: trimmedName, oid, annotated: false }
 }
 
 /** Guard for route inputs: a non-empty absolute directory path. */

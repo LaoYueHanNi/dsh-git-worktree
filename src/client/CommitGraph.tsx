@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import {
   IconBranchOutlineRegular,
@@ -10,7 +10,7 @@ import {
   writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { CommitDetail, CommitHistory, HistoryCommit } from '../wire.ts'
+import type { CommitDetail, CommitHistory, CommitRefBadge, HistoryCommit } from '../wire.ts'
 import { authorEpoch, cachedAuthors, forgetAuthors, rememberAuthors } from './author-cache.ts'
 import { fetchAuthors, fetchCommit, fetchHistory } from './api.ts'
 import { filterCommits, formatCommitDate, layoutCommits, shouldAutoLoadHistory, type GraphRow } from './commit-graph.ts'
@@ -25,6 +25,89 @@ const color = (lane: number): string => colors[lane % colors.length] ?? colors[0
 const SEARCH_DEBOUNCE_MS = 260
 const CTX_MARGIN = 12
 const CTX_MEASURE: CSSProperties = { left: '-9999px', top: '0px', visibility: 'hidden' }
+const MAX_VISIBLE_REF_BADGES = 3
+
+function TagGlyph({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.5 8.5 V3.5 A1 1 0 0 1 3.5 2.5 H8.5 L13.5 7.5 A1 1 0 0 1 13.5 8.9 L8.9 13.5 A1 1 0 0 1 7.5 13.5 L2.5 8.5 Z"
+        stroke="currentColor"
+        strokeWidth={1.3}
+        strokeLinejoin="round"
+      />
+      <circle cx="5.6" cy="5.6" r="0.9" fill="currentColor" />
+    </svg>
+  )
+}
+
+function CherryPickGlyph({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="5.5" cy="11.5" r="2.2" stroke="currentColor" strokeWidth={1.3} />
+      <circle cx="11" cy="11" r="2" stroke="currentColor" strokeWidth={1.3} />
+      <path d="M5.5 9.3 C5.5 6.2 7.5 4.2 10.5 3 M11 9 C11 6.5 10.8 4.6 10.5 3" stroke="currentColor" strokeWidth={1.3} strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function RevertGlyph({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M6.2 4.5 L3.2 7.2 L6.2 9.9 M3.8 7.2 H9.6 A3.2 3.2 0 1 1 9.6 13.5 H6.5"
+        stroke="currentColor"
+        strokeWidth={1.3}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function ResetGlyph({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M3.5 4.5 V8 H7 M4.1 7.6 A4.8 4.8 0 1 1 5.2 11.7"
+        stroke="currentColor"
+        strokeWidth={1.3}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function RefBadges({ refs }: { refs?: readonly CommitRefBadge[] | undefined }) {
+  if (refs === undefined || refs.length === 0) return null
+  const shown = refs.slice(0, MAX_VISIBLE_REF_BADGES)
+  const overflow = refs.length - shown.length
+  const badgeClass = (kind: CommitRefBadge['kind']): string => {
+    if (kind === 'head') return `${css.refBadge} ${css.refHead}`
+    if (kind === 'local') return `${css.refBadge} ${css.refLocal}`
+    if (kind === 'tag') return `${css.refBadge} ${css.refTag}`
+    return `${css.refBadge} ${css.refRemote}`
+  }
+  return (
+    <span className={css.refBadges} data-ref-badges="">
+      {shown.map(ref => (
+        <span key={`${ref.kind}:${ref.name}`} className={badgeClass(ref.kind)} title={ref.name}>
+          {ref.kind === 'tag' && <TagGlyph size={10} />}
+          <span className={css.refBadgeLabel}>{ref.name}</span>
+        </span>
+      ))}
+      {overflow > 0 && (
+        <span
+          className={`${css.refBadge} ${css.refMore}`}
+          title={refs.map(r => r.name).join(', ')}
+        >
+          +{overflow}
+        </span>
+      )}
+    </span>
+  )
+}
 
 function GraphNode({ row, width, filtered }: { row: GraphRow; width: number; filtered: boolean }) {
   return <svg className={css.graph} width={width} height={36} aria-hidden="true">
@@ -118,6 +201,11 @@ export function CommitGraph({
   onToggleBranches,
   onCreateBranchFromCommit,
   onCreateWorktreeFromCommit,
+  onCherryPickCommit,
+  onRevertCommit,
+  onResetCommit,
+  onUndoCommit,
+  onCreateTag,
   onClose,
   escapeRef,
   t,
@@ -135,13 +223,31 @@ export function CommitGraph({
   onCreateBranchFromCommit?: (oid: string, point?: { x: number; y: number }) => void
   /** Stage creating a new worktree cut out from a commit OID. */
   onCreateWorktreeFromCommit?: (oid: string, point?: { x: number; y: number }) => void
+  /** Cherry-pick a commit onto the current checkout. */
+  onCherryPickCommit?: (oid: string) => void
+  /** Revert a commit on the current checkout. */
+  onRevertCommit?: (oid: string) => void
+  /** Open the Reset Current Branch modal targeting a commit. */
+  onResetCommit?: (commit: HistoryCommit) => void
+  /** Soft-reset the current HEAD commit back to its first parent (Undo Commit). */
+  onUndoCommit?: (parentOid: string) => void
+  /** Open the Create Tag modal targeting a commit. */
+  onCreateTag?: (commit: HistoryCommit) => void
   onClose: () => void
   escapeRef: RefObject<(() => boolean) | null>
   t: T
 }) {
-  const scopeKey = `${repoPath}\0${branchRef}`
+  const [allBranches, setAllBranches] = useState(false)
+  const branchScopeKey = `${repoPath}\0${branchRef}`
+  const [prevBranchScope, setPrevBranchScope] = useState(branchScopeKey)
+  if (branchScopeKey !== prevBranchScope) {
+    setPrevBranchScope(branchScopeKey)
+    if (allBranches) setAllBranches(false)
+  }
+  const scopeKey = `${repoPath}\0${allBranches ? '__ALL__' : branchRef}`
   const [prevScope, setPrevScope] = useState(scopeKey)
   const [history, setHistory] = useState<CommitHistory | null>(null)
+  const [historySeq, setHistorySeq] = useState(0)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [revision, setRevision] = useState(0)
@@ -220,6 +326,7 @@ export function CommitGraph({
     void fetchHistory({
       repoPath,
       ref: branchRef,
+      ...(allBranches ? { all: true } : {}),
       ...(reloadAuthors ? { freshAuthors: true } : {}),
       ...(debouncedQuery ? { query: debouncedQuery } : {}),
       ...(author ? { author } : {}),
@@ -228,11 +335,11 @@ export function CommitGraph({
       freshAuthors.current = false
       historyApplied.current = gen
       setLoading(false)
-      if (result.ok) { setHistory(result); setSelected(result.commits[0]?.oid ?? null) }
+      if (result.ok) { setHistory(result); setHistorySeq(seq => seq + 1); setSelected(result.commits[0]?.oid ?? null) }
       else setError(result.error)
     })
     return () => { controller.abort(); moreRequest.current?.abort() }
-  }, [repoPath, branchRef, revision, branchEpoch, debouncedQuery, author])
+  }, [repoPath, branchRef, allBranches, revision, branchEpoch, debouncedQuery, author])
 
   useEffect(() => {
     // Wait until the history reload that drops the author cache has landed.
@@ -243,14 +350,20 @@ export function CommitGraph({
     }
     const tip = history?.tip
     if (!tip) { setAllAuthors(null); setAuthorsError(''); return }
-    const hit = cachedAuthors(repoPath, tip)
+    const cacheKey = allBranches ? `all:${tip}` : tip
+    const hit = cachedAuthors(repoPath, cacheKey)
     if (hit) { setAllAuthors(hit); setAuthorsError(''); return }
     setAllAuthors(null)
     setAuthorsError('')
     const epoch = authorEpoch(repoPath)
     const gen = historyGen.current
     const controller = new AbortController()
-    void fetchAuthors({ repoPath, ref: branchRef, tip }, controller.signal).then(result => {
+    void fetchAuthors({
+      repoPath,
+      ref: branchRef,
+      tip,
+      ...(allBranches ? { all: true } : {}),
+    }, controller.signal).then(result => {
       if (controller.signal.aborted) return
       if (authorEpoch(repoPath) !== epoch || historyGen.current !== gen) return
       if (!result.ok) {
@@ -258,12 +371,12 @@ export function CommitGraph({
         return
       }
       if (result.tip !== tip) return
-      rememberAuthors(repoPath, tip, result.authors, epoch)
+      rememberAuthors(repoPath, cacheKey, result.authors, epoch)
       setAllAuthors(result.authors)
       setAuthorsError('')
     })
     return () => controller.abort()
-  }, [repoPath, branchRef, history, authorsRevision])
+  }, [repoPath, branchRef, allBranches, history, historySeq, authorsRevision])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -331,6 +444,7 @@ export function CommitGraph({
     const result = await fetchHistory({
       repoPath,
       ref: branchRef,
+      ...(allBranches ? { all: true } : {}),
       tip: history.tip,
       offset: String(offset),
       ...(debouncedQuery ? { query: debouncedQuery } : {}),
@@ -387,7 +501,18 @@ export function CommitGraph({
           <IconPanelLeftOutlineRegular size={14} />
         </button>
       )}
-      <span className={css.branch} title={branch}>{branch}</span>
+      <span className={css.branch} title={allBranches ? t('graphAllBranches') : branch}>
+        {allBranches ? t('graphAllBranches') : branch}
+      </span>
+      <button
+        type="button"
+        className={`${css.allBranchesBtn} ${allBranches ? css.allBranchesBtnActive : ''}`}
+        title={t('graphAllBranchesTitle')}
+        aria-pressed={allBranches}
+        onClick={() => { setAllBranches(value => !value) }}
+      >
+        {t('graphAllBranches')}
+      </button>
       <select className={css.authorFilter} aria-label={t('graphAuthorFilter')} value={author} onChange={event => setAuthor(event.target.value)}>
         <option value="">{t('graphAllAuthors')}</option>
         {authors.map(name => <option key={name} value={name}>{name}</option>)}
@@ -440,7 +565,10 @@ export function CommitGraph({
           setCommitCtx({ commit: item, x: event.clientX, y: event.clientY })
         }}>
         <GraphNode row={graph.rows[index] ?? { lane: 0, incoming: false, edges: [] }} width={graphWidth} filtered={filtered} />
-        <span className={css.subject} title={item.subject}>{item.subject}</span>
+        <span className={css.subjectCell}>
+          <RefBadges refs={item.refs} />
+          <span className={css.subject} title={item.subject}>{item.subject}</span>
+        </span>
         <span className={css.author} title={item.author}>{item.author}</span>
         <time className={css.date} title={new Date(item.date).toLocaleString()} dateTime={item.date}>{formatCommitDate(item.date)}</time>
         <code className={css.hash}>{item.oid.slice(0, 7)}</code>
@@ -460,81 +588,164 @@ export function CommitGraph({
         {detailError && <button type="button" className={css.textButton} onClick={() => setDetailRevision(value => value + 1)}>{t('graphRetry')}</button>}
       </div>}
     </div>
-    {commitCtx !== null && typeof document !== 'undefined' && document.body !== null && createPortal(
-      <div
-        ref={ctxCardRef}
-        className={css.ctxCard}
-        style={ctxPos ?? CTX_MEASURE}
-        role="menu"
-        data-commit-ctx=""
-        aria-label={commitCtx.commit.oid.slice(0, 7)}
-      >
-        <div className={css.ctxHeader} title={`${commitCtx.commit.oid} — ${commitCtx.commit.subject}`}>
-          <code>{commitCtx.commit.oid.slice(0, 7)}</code>
-          <span>{commitCtx.commit.subject}</span>
-        </div>
-        <button type="button" role="menuitem" className={css.ctxItem} onClick={() => copyFromMenu(commitCtx.commit.oid)}>
-          <IconCopyOutlineRegular size={14} />
-          <span>{t('graphCopySha')}</span>
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          className={css.ctxItem}
-          onClick={() => {
-            const msg = detail && detail.oid === commitCtx.commit.oid && detail.body
+    {commitCtx !== null && typeof document !== 'undefined' && document.body !== null && createPortal((() => {
+      const target = commitCtx.commit
+      const isHead = target.refs?.some(ref => ref.kind === 'head') === true
+      const firstParent = target.parents[0]
+      type CommitCtxItem = { id: string; label: string; title?: string; icon: React.ReactNode; run: () => void }
+      const copyGroup: CommitCtxItem[] = [
+        {
+          id: 'copy-sha',
+          label: t('graphCopySha'),
+          icon: <IconCopyOutlineRegular size={14} />,
+          run: () => copyFromMenu(target.oid),
+        },
+        {
+          id: 'copy-message',
+          label: t('graphCopyMessage'),
+          icon: <IconCopyOutlineRegular size={14} />,
+          run: () => {
+            const msg = detail && detail.oid === target.oid && detail.body
               ? `${detail.subject}\n\n${detail.body}`
-              : commitCtx.commit.subject
+              : target.subject
             copyFromMenu(msg)
-          }}
+          },
+        },
+      ]
+      const deriveGroup: CommitCtxItem[] = []
+      if (onCreateBranchFromCommit !== undefined) {
+        deriveGroup.push({
+          id: 'create-branch',
+          label: t('graphCreateBranchFromCommit'),
+          icon: <IconBranchOutlineRegular size={14} />,
+          run: () => {
+            const { x: cx, y: cy } = commitCtx
+            setCommitCtx(null)
+            onCreateBranchFromCommit(target.oid, { x: cx, y: cy })
+          },
+        })
+      }
+      if (onCreateWorktreeFromCommit !== undefined) {
+        deriveGroup.push({
+          id: 'create-worktree',
+          label: t('graphCreateWorktreeFromCommit'),
+          icon: <IconProjectAddOutlineRegular size={14} />,
+          run: () => {
+            const { x: cx, y: cy } = commitCtx
+            setCommitCtx(null)
+            onCreateWorktreeFromCommit(target.oid, { x: cx, y: cy })
+          },
+        })
+      }
+      if (onCreateTag !== undefined) {
+        deriveGroup.push({
+          id: 'create-tag',
+          label: t('graphCreateTag'),
+          icon: <TagGlyph size={14} />,
+          run: () => {
+            setCommitCtx(null)
+            onCreateTag(target)
+          },
+        })
+      }
+      const historyGroup: CommitCtxItem[] = []
+      if (onCherryPickCommit !== undefined && !isHead) {
+        historyGroup.push({
+          id: 'cherry-pick',
+          label: t('graphCherryPick'),
+          icon: <CherryPickGlyph size={14} />,
+          run: () => {
+            setCommitCtx(null)
+            onCherryPickCommit(target.oid)
+          },
+        })
+      }
+      if (onRevertCommit !== undefined) {
+        historyGroup.push({
+          id: 'revert',
+          label: t('graphRevertCommit'),
+          icon: <RevertGlyph size={14} />,
+          run: () => {
+            setCommitCtx(null)
+            onRevertCommit(target.oid)
+          },
+        })
+      }
+      if (onResetCommit !== undefined && !isHead) {
+        historyGroup.push({
+          id: 'reset',
+          label: t('graphResetCurrentHere'),
+          icon: <ResetGlyph size={14} />,
+          run: () => {
+            setCommitCtx(null)
+            onResetCommit(target)
+          },
+        })
+      }
+      if (onUndoCommit !== undefined && isHead && firstParent !== undefined) {
+        historyGroup.push({
+          id: 'undo-commit',
+          label: t('graphUndoCommit'),
+          title: t('graphUndoCommitTitle'),
+          icon: <RevertGlyph size={14} />,
+          run: () => {
+            setCommitCtx(null)
+            onUndoCommit(firstParent)
+          },
+        })
+      }
+      const chatGroup: CommitCtxItem[] = [
+        {
+          id: 'send-to-chat',
+          label: t('graphSendToChat'),
+          icon: (
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M14 2.5 L7.2 9.3 M14 2.5 L9.8 14 L7.2 9.3 L2.5 6.7 L14 2.5 Z"
+                stroke="currentColor"
+                strokeWidth={1.3}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          ),
+          run: () => sendCommitToChat(target),
+        },
+      ]
+      const groups = [copyGroup, deriveGroup, historyGroup, chatGroup].filter(group => group.length > 0)
+      return (
+        <div
+          ref={ctxCardRef}
+          className={css.ctxCard}
+          style={ctxPos ?? CTX_MEASURE}
+          role="menu"
+          data-commit-ctx=""
+          aria-label={target.oid.slice(0, 7)}
         >
-          <IconCopyOutlineRegular size={14} />
-          <span>{t('graphCopyMessage')}</span>
-        </button>
-        {onCreateBranchFromCommit !== undefined && (
-          <button
-            type="button"
-            role="menuitem"
-            className={css.ctxItem}
-            onClick={() => {
-              const { commit, x: cx, y: cy } = commitCtx
-              setCommitCtx(null)
-              onCreateBranchFromCommit(commit.oid, { x: cx, y: cy })
-            }}
-          >
-            <IconBranchOutlineRegular size={14} />
-            <span>{t('graphCreateBranchFromCommit')}</span>
-          </button>
-        )}
-        {onCreateWorktreeFromCommit !== undefined && (
-          <button
-            type="button"
-            role="menuitem"
-            className={css.ctxItem}
-            onClick={() => {
-              const { commit, x: cx, y: cy } = commitCtx
-              setCommitCtx(null)
-              onCreateWorktreeFromCommit(commit.oid, { x: cx, y: cy })
-            }}
-          >
-            <IconProjectAddOutlineRegular size={14} />
-            <span>{t('graphCreateWorktreeFromCommit')}</span>
-          </button>
-        )}
-        <button type="button" role="menuitem" className={css.ctxItem} onClick={() => sendCommitToChat(commitCtx.commit)}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path
-              d="M14 2.5 L7.2 9.3 M14 2.5 L9.8 14 L7.2 9.3 L2.5 6.7 L14 2.5 Z"
-              stroke="currentColor"
-              strokeWidth={1.3}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <span>{t('graphSendToChat')}</span>
-        </button>
-      </div>,
-      document.body,
-    )}
+          <div className={css.ctxHeader} title={`${target.oid} — ${target.subject}`}>
+            <code>{target.oid.slice(0, 7)}</code>
+            <span>{target.subject}</span>
+          </div>
+          {groups.map((group, groupIndex) => (
+            <Fragment key={group[0]?.id ?? groupIndex}>
+              {groupIndex > 0 && <div className={css.ctxSep} role="separator" />}
+              {group.map(item => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitem"
+                  className={css.ctxItem}
+                  title={item.title}
+                  onClick={item.run}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </Fragment>
+          ))}
+        </div>
+      )
+    })(), document.body)}
   </div>
 }

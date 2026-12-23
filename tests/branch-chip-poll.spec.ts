@@ -85,9 +85,9 @@ const hooks = vi.hoisted(() => {
 vi.mock('react', async (importOriginal) => ({ ...await importOriginal<typeof import('react')>(), ...hooks }))
 vi.mock('../src/client/api.ts', () => ({
   fetchStatus: vi.fn(), fetchHead: vi.fn(),
-  requestCreateBranch: vi.fn(), requestDeleteBranch: vi.fn(), requestFetch: vi.fn(),
+  requestCreateBranch: vi.fn(), requestCreateTag: vi.fn(), requestCherryPickCommit: vi.fn(), requestDeleteBranch: vi.fn(), requestFetch: vi.fn(),
   requestInspectWorktree: vi.fn(), requestIntegrateBranch: vi.fn(), requestMergeCleanupWorktree: vi.fn(),
-  requestRenameBranch: vi.fn(), requestRestoreBranch: vi.fn(), requestSwitch: vi.fn(),
+  requestRenameBranch: vi.fn(), requestResetCommit: vi.fn(), requestRestoreBranch: vi.fn(), requestRevertCommit: vi.fn(), requestSwitch: vi.fn(),
   requestUpdate: vi.fn(), requestUpdateAbort: vi.fn(), requestWorktree: vi.fn(), requestWorktreeCutout: vi.fn(),
   requestPush: vi.fn(), requestPushPlan: vi.fn(),
 }))

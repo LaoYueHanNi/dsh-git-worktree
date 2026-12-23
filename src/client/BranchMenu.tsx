@@ -112,7 +112,7 @@ import {
   type TagTone,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { BranchIntegrateMode } from '../wire.ts'
+import type { BranchIntegrateMode, HistoryCommit } from '../wire.ts'
 import { branchNameIssue } from '../normalize.ts'
 import {
   buildTree, chainExpanded, collectFolderPaths, groupKey, groupRows, syncActions, syncMark,
@@ -362,6 +362,16 @@ export interface BranchMenuProps {
   /** Merge another branch into the current branch, or rebase the current branch
    * onto it (offered on non-current branch rows in the main checkout). */
   onIntegrate?: (branch: string, mode: BranchIntegrateMode) => void
+  /** Cherry-pick one commit from the commit graph onto the current checkout. */
+  onCherryPickCommit?: (oid: string) => void
+  /** Revert one commit from the commit graph on the current checkout. */
+  onRevertCommit?: (oid: string) => void
+  /** Open the Reset Current Branch modal targeting a commit. */
+  onResetCommit?: (commit: HistoryCommit) => void
+  /** Undo the current HEAD commit (soft reset to its first parent). */
+  onUndoCommit?: (parentOid: string) => void
+  /** Open the New Tag modal targeting a commit. */
+  onCreateTag?: (commit: HistoryCommit) => void
   /** True while the create runs: the flyout freezes (input and buttons
    * disable, the Create button shows progress text). */
   busy: boolean
@@ -674,7 +684,7 @@ const clearTooltip = (button: HTMLButtonElement): void => {
  * @returns null while closed or unplaced; otherwise the portaled card (+flyout).
  */
 export function BranchMenu({
-  open, repoPath, anchorRef, rows, currentBranch, confirm, onSelect, canCreate, canAdopt, canWorktree, onWorktree, onCutWorktree, onRemoveWorktree, inWorktree = false, onMergeCleanup, worktreeRemovalBlocked, onCreate, onRename, onDelete, onIntegrate, busy, onFetch, fetchBusy, onUpdate, onPush, onCheckoutPr, hasRemotes, updateBusy, onClose, defaultGraph = false, branchEpoch = 0, sandboxGitWriteRestricted = false, t,
+  open, repoPath, anchorRef, rows, currentBranch, confirm, onSelect, canCreate, canAdopt, canWorktree, onWorktree, onCutWorktree, onRemoveWorktree, inWorktree = false, onMergeCleanup, worktreeRemovalBlocked, onCreate, onRename, onDelete, onIntegrate, onCherryPickCommit, onRevertCommit, onResetCommit, onUndoCommit, onCreateTag, busy, onFetch, fetchBusy, onUpdate, onPush, onCheckoutPr, hasRemotes, updateBusy, onClose, defaultGraph = false, branchEpoch = 0, sandboxGitWriteRestricted = false, t,
 }: BranchMenuProps) {
   const cardRef = useRef<HTMLDivElement>(null)
   const [sandboxNoticeDismissed, setSandboxNoticeDismissed] = useState<boolean>(getSandboxNoticeDismissed)
@@ -2400,6 +2410,11 @@ export function BranchMenu({
                     },
                   }
                 : {})}
+              {...(onCherryPickCommit === undefined ? {} : { onCherryPickCommit })}
+              {...(onRevertCommit === undefined ? {} : { onRevertCommit })}
+              {...(onResetCommit === undefined ? {} : { onResetCommit })}
+              {...(onUndoCommit === undefined ? {} : { onUndoCommit })}
+              {...(onCreateTag === undefined ? {} : { onCreateTag })}
               escapeRef={graphEscapeRef}
               t={t}
               onClose={onClose}

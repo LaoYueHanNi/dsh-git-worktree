@@ -195,6 +195,66 @@
   white-space: nowrap;
 }
 
+.commitSummary {
+  margin: -2px 0 0;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fieldGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.fieldLabel {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.textInput,
+.textareaInput {
+  box-sizing: border-box;
+  width: 100%;
+  border: 0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l4));
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 18px;
+  padding: 6px 9px;
+}
+
+.textareaInput {
+  min-height: 68px;
+  resize: vertical;
+}
+
+.textInput:focus-visible,
+.textareaInput:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -1px;
+}
+
+.textInput::placeholder,
+.textareaInput::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.fieldHintBad {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
 .conflictStatus {
   font-size: 12px;
   font-weight: 500;

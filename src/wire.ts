@@ -24,6 +24,8 @@ export interface HistoryBody {
   repoPath: string
   /** Explicit refs/heads/... or refs/remotes/...; HEAD for detached/unborn. */
   ref: string
+  /** When true, walk commits across all local & remote branches (`git log --all`). */
+  all?: boolean
   /** Subsequent pages stay pinned to the first response's tip. */
   tip?: string
   offset?: string
@@ -35,12 +37,20 @@ export interface HistoryBody {
   author?: string
 }
 
+/** One parsed ref decoration attached to a commit in the commit graph. */
+export interface CommitRefBadge {
+  readonly kind: 'head' | 'local' | 'remote' | 'tag'
+  readonly name: string
+}
+
 export interface HistoryCommit {
   oid: string
   parents: string[]
   author: string
   date: string
   subject: string
+  /** Parsed ref decorations attached to this commit (HEAD / local / remote / tag). */
+  refs?: CommitRefBadge[]
 }
 
 export interface CommitHistory {
@@ -49,10 +59,12 @@ export interface CommitHistory {
   next: number | null
 }
 
-/** Distinct `%an` names reachable from a branch tip. */
+/** Distinct `%an` names reachable from a branch tip (or all branches when `all` is true). */
 export interface AuthorsBody {
   repoPath: string
   ref: string
+  /** When true, list authors across all branches (`git log --all`). */
+  all?: boolean
   /** Pins the list to the history response's tip. */
   tip?: string
   /** Drop this repository's cached author lists and walk again. */
@@ -101,6 +113,18 @@ export const ROUTE_BRANCH_RESTORE = `${ROUTE_PREFIX}/branch-restore`
 /** POST ROUTE_PREFIX/branch-integrate — merge another branch into the current
  * checkout or rebase the current branch onto it. */
 export const ROUTE_BRANCH_INTEGRATE = `${ROUTE_PREFIX}/branch-integrate`
+
+/** POST ROUTE_PREFIX/commit-cherry-pick — cherry-pick one commit onto the current checkout. */
+export const ROUTE_COMMIT_CHERRY_PICK = `${ROUTE_PREFIX}/commit-cherry-pick`
+
+/** POST ROUTE_PREFIX/commit-revert — revert one commit on the current checkout. */
+export const ROUTE_COMMIT_REVERT = `${ROUTE_PREFIX}/commit-revert`
+
+/** POST ROUTE_PREFIX/commit-reset — reset the current branch to a target commit (`soft` / `mixed` / `hard`). */
+export const ROUTE_COMMIT_RESET = `${ROUTE_PREFIX}/commit-reset`
+
+/** POST ROUTE_PREFIX/tag-create — create a lightweight or annotated tag on a commit. */
+export const ROUTE_TAG_CREATE = `${ROUTE_PREFIX}/tag-create`
 
 /** POST ROUTE_PREFIX/merge-cleanup — fast-forward merge a linked worktree
  * branch into the current checkout, then remove the worktree and delete its
@@ -415,6 +439,65 @@ export interface BranchIntegrateResult {
   updated: boolean
 }
 
+/** POST commit-cherry-pick request body. */
+export interface CommitCherryPickBody {
+  repoPath: string
+  oid: string
+}
+
+/** POST commit-cherry-pick response body. */
+export interface CommitCherryPickResult {
+  branch: string
+  oid: string
+  headOid: string
+}
+
+/** POST commit-revert request body. */
+export interface CommitRevertBody {
+  repoPath: string
+  oid: string
+}
+
+/** POST commit-revert response body. */
+export interface CommitRevertResult {
+  branch: string
+  oid: string
+  headOid: string
+}
+
+/** Reset mode accepted by POST /commit-reset. */
+export type CommitResetMode = 'soft' | 'mixed' | 'hard'
+
+/** POST commit-reset request body. */
+export interface CommitResetBody {
+  repoPath: string
+  oid: string
+  mode: CommitResetMode
+}
+
+/** POST commit-reset response body. */
+export interface CommitResetResult {
+  branch: string
+  oid: string
+  mode: CommitResetMode
+}
+
+/** POST tag-create request body. */
+export interface CreateTagBody {
+  repoPath: string
+  name: string
+  oid: string
+  /** Optional annotation message; omitted/blank creates a lightweight tag. */
+  message?: string
+}
+
+/** POST tag-create response body. */
+export interface CreateTagResult {
+  tag: string
+  oid: string
+  annotated: boolean
+}
+
 /** POST branch request body. */
 export interface CreateBranchBody {
   /** Any directory inside the repository (workspace cwd). Without `from` the
@@ -540,8 +623,8 @@ export interface FetchResult {
 /** Sync strategy accepted by POST /update. */
 export type UpdateStrategy = 'ff-only' | 'merge' | 'rebase' | 'reset-hard'
 
-/** In-progress Git sync operation occupying a worktree. */
-export type UpdateInProgressOp = 'merge' | 'rebase'
+/** In-progress Git operation occupying a worktree. */
+export type UpdateInProgressOp = 'merge' | 'rebase' | 'cherry-pick' | 'revert'
 
 /** Structured failure categories returned by POST /update for recovery UI. */
 export type UpdateFailureCode =
@@ -553,7 +636,7 @@ export type UpdateFailureCode =
   | 'stash_conflict'
 
 /** Origin operation that produced an {@link UpdateFailureDetails} payload. */
-export type UpdateFailureSource = 'update' | 'integrate' | 'checkout'
+export type UpdateFailureSource = 'update' | 'integrate' | 'checkout' | 'commit'
 
 /** Structured repository facts attached to recoverable sync / integration / checkout failures. */
 export interface UpdateFailureDetails {

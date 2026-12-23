@@ -72,11 +72,13 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 // `useSessions`) into the input-left runtime kit.
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import { branchNameIssue, localBranchName } from '../normalize.ts'
-import type { BranchEntry, BranchIntegrateMode, CheckoutFailureDetails, PushBody, RepoStatus, UpdateConflictSide, UpdateFailureDetails, UpdateInProgressOp, UpdateStrategy, WorktreeEntry } from '../wire.ts'
-import { fetchStatus, requestCreateBranch, requestDeleteBranch, requestFetch, requestInspectWorktree, requestIntegrateBranch, requestMergeCleanupWorktree, requestPush, requestRenameBranch, requestRestoreBranch, requestSwitch, requestUpdate, requestUpdateAbort, requestUpdateContinue, requestUpdateResolve, requestWorktree, requestWorktreeCutout } from './api.ts'
+import type { BranchEntry, BranchIntegrateMode, CheckoutFailureDetails, CommitResetMode, HistoryCommit, PushBody, RepoStatus, UpdateConflictSide, UpdateFailureDetails, UpdateInProgressOp, UpdateStrategy, WorktreeEntry } from '../wire.ts'
+import { fetchStatus, requestCherryPickCommit, requestCreateBranch, requestCreateTag, requestDeleteBranch, requestFetch, requestInspectWorktree, requestIntegrateBranch, requestMergeCleanupWorktree, requestPush, requestRenameBranch, requestResetCommit, requestRestoreBranch, requestRevertCommit, requestSwitch, requestUpdate, requestUpdateAbort, requestUpdateContinue, requestUpdateResolve, requestWorktree, requestWorktreeCutout } from './api.ts'
 import { sendReferenceToChat } from './composer-insert.ts'
 import { selectSessionDirectory } from './session-directory.ts'
 import { subscribeCheckedOutBranch } from './head-poll.ts'
+import { CommitResetModal } from './CommitResetModal.tsx'
+import { CreateTagModal } from './CreateTagModal.tsx'
 import { PushDialog } from './PushDialog.tsx'
 import { SmartCheckoutModal } from './SmartCheckoutModal.tsx'
 import { UpdateSyncModal } from './UpdateSyncModal.tsx'
@@ -507,6 +509,16 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     error: string | null
     busy: boolean
   } | null>(null)
+  const [commitResetModal, setCommitResetModal] = useState<{
+    commit: HistoryCommit
+    error: string | null
+    busy: boolean
+  } | null>(null)
+  const [createTagModal, setCreateTagModal] = useState<{
+    commit: HistoryCommit
+    error: string | null
+    busy: boolean
+  } | null>(null)
   const [busy, setBusy] = useState(false)
   /** Inspect facts of the staged worktree removal, keyed to its directory:
    * a confirm staged for one path never shows another's facts, and a restage
@@ -567,6 +579,8 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     setPushResume(undefined)
     setUpdateRecovery(null)
     setSmartCheckout(null)
+    setCommitResetModal(null)
+    setCreateTagModal(null)
     setMenuOpen(false)
   }, [cwd])
 
@@ -819,6 +833,151 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
       )
     }
   }, [blocked, cwd, noteBranchSync, pushToast, refresh, showError, t])
+
+  /** Cherry-pick one commit from the commit graph onto the current checkout. */
+  const doCherryPickCommit = useCallback(async (oid: string): Promise<void> => {
+    if (blocked()) return
+    if (cwd === undefined) {
+      showError('no session directory')
+      return
+    }
+    busyRef.current = true
+    setBusy(true)
+    const result = await requestCherryPickCommit(cwd, oid)
+    busyRef.current = false
+    setBusy(false)
+    if (currentCwdRef.current !== cwd) return
+    if (!result.ok) {
+      if (result.update !== undefined && result.update.kind !== 'no_upstream') {
+        setConfirm(null)
+        setMenuOpen(false)
+        setUpdateRecovery({ details: result.update, error: null, busy: false })
+        await refresh()
+        noteBranchSync()
+        return
+      }
+      showError(updateErrorText(result.error))
+      return
+    }
+    await refresh()
+    noteBranchSync()
+    pushToast(t('cherryPickDone', { sha: oid.slice(0, 7), branch: result.branch || 'HEAD' }), 'success')
+  }, [blocked, cwd, noteBranchSync, pushToast, refresh, showError, t])
+
+  /** Revert one commit from the commit graph on the current checkout. */
+  const doRevertCommit = useCallback(async (oid: string): Promise<void> => {
+    if (blocked()) return
+    if (cwd === undefined) {
+      showError('no session directory')
+      return
+    }
+    busyRef.current = true
+    setBusy(true)
+    const result = await requestRevertCommit(cwd, oid)
+    busyRef.current = false
+    setBusy(false)
+    if (currentCwdRef.current !== cwd) return
+    if (!result.ok) {
+      if (result.update !== undefined && result.update.kind !== 'no_upstream') {
+        setConfirm(null)
+        setMenuOpen(false)
+        setUpdateRecovery({ details: result.update, error: null, busy: false })
+        await refresh()
+        noteBranchSync()
+        return
+      }
+      showError(updateErrorText(result.error))
+      return
+    }
+    await refresh()
+    noteBranchSync()
+    pushToast(t('revertDone', { sha: oid.slice(0, 7) }), 'success')
+  }, [blocked, cwd, noteBranchSync, pushToast, refresh, showError, t])
+
+  /** Soft-reset HEAD to its first parent (Undo Commit) keeping all changes staged. */
+  const doUndoCommit = useCallback(async (parentOid: string): Promise<void> => {
+    if (blocked()) return
+    if (cwd === undefined) {
+      showError('no session directory')
+      return
+    }
+    busyRef.current = true
+    setBusy(true)
+    const result = await requestResetCommit(cwd, parentOid, 'soft')
+    busyRef.current = false
+    setBusy(false)
+    if (currentCwdRef.current !== cwd) return
+    if (!result.ok) {
+      if (result.update !== undefined && result.update.kind !== 'no_upstream') {
+        setConfirm(null)
+        setMenuOpen(false)
+        setUpdateRecovery({ details: result.update, error: null, busy: false })
+        await refresh()
+        noteBranchSync()
+        return
+      }
+      showError(updateErrorText(result.error))
+      return
+    }
+    await refresh()
+    noteBranchSync()
+    pushToast(t('undoCommitDone'), 'success')
+  }, [blocked, cwd, noteBranchSync, pushToast, refresh, showError, t])
+
+  /** Confirm executing `git reset --soft|--mixed|--hard <oid>` from CommitResetModal. */
+  const confirmResetCommit = useCallback(async (mode: CommitResetMode): Promise<void> => {
+    if (cwd === undefined || commitResetModal === null || busyRef.current) return
+    const oid = commitResetModal.commit.oid
+    busyRef.current = true
+    setBusy(true)
+    setCommitResetModal(prev => prev === null ? null : { ...prev, busy: true, error: null })
+    try {
+      const result = await requestResetCommit(cwd, oid, mode)
+      if (currentCwdRef.current !== cwd) return
+      if (!result.ok) {
+        if (result.update !== undefined && result.update.kind !== 'no_upstream') {
+          setCommitResetModal(null)
+          setUpdateRecovery({ details: result.update, error: null, busy: false })
+          await refresh()
+          noteBranchSync()
+          return
+        }
+        setCommitResetModal(prev => prev === null ? null : { ...prev, busy: false, error: updateErrorText(result.error) })
+        return
+      }
+      setCommitResetModal(null)
+      await refresh()
+      noteBranchSync()
+      pushToast(t('resetDone', { branch: result.branch || 'HEAD', sha: oid.slice(0, 7), mode }), 'success')
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [commitResetModal, cwd, noteBranchSync, pushToast, refresh, t])
+
+  /** Confirm creating a lightweight or annotated tag from CreateTagModal. */
+  const confirmCreateTag = useCallback(async (name: string, message?: string): Promise<void> => {
+    if (cwd === undefined || createTagModal === null || busyRef.current) return
+    const oid = createTagModal.commit.oid
+    busyRef.current = true
+    setBusy(true)
+    setCreateTagModal(prev => prev === null ? null : { ...prev, busy: true, error: null })
+    try {
+      const result = await requestCreateTag(cwd, name, oid, message)
+      if (currentCwdRef.current !== cwd) return
+      if (!result.ok) {
+        setCreateTagModal(prev => prev === null ? null : { ...prev, busy: false, error: updateErrorText(result.error) })
+        return
+      }
+      setCreateTagModal(null)
+      await refresh()
+      noteBranchSync()
+      pushToast(t('createTagDone', { tag: result.tag }), 'success')
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [createTagModal, cwd, noteBranchSync, pushToast, refresh, t])
 
   /** Create-branch flow: POST /branch (`from` + `checkout` split the three
    * shapes — see the wire docs), then refetch the status. ALWAYS keep-open:
@@ -1337,7 +1496,11 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
       pushToast(
         result.operation === 'rebase'
           ? t('updateDoneRebase', { branch: result.branch })
-          : t('updateDoneMerge', { branch: result.branch }),
+          : result.operation === 'cherry-pick'
+            ? t('updateDoneCherryPick', { branch: result.branch })
+            : result.operation === 'revert'
+              ? t('updateDoneRevert', { branch: result.branch })
+              : t('updateDoneMerge', { branch: result.branch }),
         'success',
       )
     } finally {
@@ -1361,7 +1524,13 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
       setUpdateRecovery(null)
       await refresh()
       noteBranchSync()
-      const opLabel = result.operation === 'rebase' ? t('updateModal.opRebase') : t('updateModal.opMerge')
+      const opLabel = result.operation === 'rebase'
+        ? t('updateModal.opRebase')
+        : result.operation === 'cherry-pick'
+          ? t('updateModal.opCherryPick')
+          : result.operation === 'revert'
+            ? t('updateModal.opRevert')
+            : t('updateModal.opMerge')
       pushToast(t('updateAbortDone', { op: opLabel }), 'success')
     } finally {
       busyRef.current = false
@@ -1859,6 +2028,21 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
           setConfirm({ kind: 'delete', branch })
         }}
         onIntegrate={(branch, mode) => { void doIntegrateBranch(branch, mode) }}
+        onCherryPickCommit={(oid) => { void doCherryPickCommit(oid) }}
+        onRevertCommit={(oid) => { void doRevertCommit(oid) }}
+        onResetCommit={(commit) => {
+          if (blocked()) return
+          setConfirm(null)
+          setMenuOpen(false)
+          setCommitResetModal({ commit, error: null, busy: false })
+        }}
+        onUndoCommit={(parentOid) => { void doUndoCommit(parentOid) }}
+        onCreateTag={(commit) => {
+          if (blocked()) return
+          setConfirm(null)
+          setMenuOpen(false)
+          setCreateTagModal({ commit, error: null, busy: false })
+        }}
         onFetch={() => { void doFetch() }}
         fetchBusy={syncJob?.kind === 'fetch'}
         onUpdate={() => { void doUpdate() }}
@@ -1918,6 +2102,37 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
           setPushResume(undefined)
         }}
         onPush={options => doPush({ branch: pushBranch, ...options })} />}
+      {commitResetModal !== null && cwd !== undefined && (
+        <CommitResetModal
+          repoName={facts.repoName}
+          currentBranch={facts.currentBranch}
+          oid={commitResetModal.commit.oid}
+          subject={commitResetModal.commit.subject}
+          error={commitResetModal.error}
+          busy={commitResetModal.busy}
+          t={t}
+          onConfirm={mode => { void confirmResetCommit(mode) }}
+          onClose={() => {
+            if (busyRef.current) return
+            setCommitResetModal(null)
+          }}
+        />
+      )}
+      {createTagModal !== null && cwd !== undefined && (
+        <CreateTagModal
+          repoName={facts.repoName}
+          oid={createTagModal.commit.oid}
+          subject={createTagModal.commit.subject}
+          error={createTagModal.error}
+          busy={createTagModal.busy}
+          t={t}
+          onConfirm={(name, message) => { void confirmCreateTag(name, message) }}
+          onClose={() => {
+            if (busyRef.current) return
+            setCreateTagModal(null)
+          }}
+        />
+      )}
       {smartCheckout !== null && cwd !== undefined && (
         <SmartCheckoutModal
           cwd={cwd}

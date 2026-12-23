@@ -1,13 +1,15 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { GitError, type Exec, type ExecOptions } from './git.js'
-import type { AuthorList, CommitDetail, CommitHistory, HistoryCommit } from './wire.js'
+import type { AuthorList, CommitDetail, CommitHistory, CommitRefBadge, HistoryCommit } from './wire.js'
 
 export const HISTORY_PAGE_SIZE = 100
 /** Distinct author lists kept per repository scope and pinned tip. */
 const AUTHOR_CACHE_LIMIT = 32
 const HISTORY_TIMEOUT_MS = 30_000
-const FORMAT = '%H%x00%P%x00%an%x00%aI%x00%s'
+// Embed `%D` behind ASCII Unit Separator (`%x1f`) inside the 5th field so
+// existing 5-field NUL-delimited test stubs stay 100% compatible.
+const FORMAT = '%H%x00%P%x00%an%x00%aI%x00%s%x1f%D'
 const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 
 export class HistoryCancelledError extends Error {
@@ -100,9 +102,114 @@ async function run(
   return result.stdout
 }
 
+const REF_BADGE_ORDER: Record<CommitRefBadge['kind'], number> = {
+  head: 0,
+  local: 1,
+  tag: 2,
+  remote: 3,
+}
+
+/**
+ * Parse Git `%D` decoration strings produced with `--decorate=full` (while
+ * gracefully handling short names if present) into structured ref badges.
+ */
+export function parseCommitDecorations(raw: string): CommitRefBadge[] {
+  const trimmed = raw.trim()
+  if (trimmed === '') return []
+  const badges: CommitRefBadge[] = []
+  const seen = new Set<string>()
+  const pushBadge = (kind: CommitRefBadge['kind'], name: string): void => {
+    if (name === '') return
+    const key = `${kind}:${name}`
+    if (seen.has(key)) return
+    seen.add(key)
+    badges.push({ kind, name })
+  }
+  for (const part of trimmed.split(', ')) {
+    const token = part.trim()
+    if (token === '') continue
+    if (token.startsWith('HEAD -> ')) {
+      const target = token.slice('HEAD -> '.length).trim()
+      const name = target.startsWith('refs/heads/') ? target.slice('refs/heads/'.length) : target
+      pushBadge('head', name)
+      continue
+    }
+    if (token === 'HEAD') {
+      pushBadge('head', 'HEAD')
+      continue
+    }
+    if (token.startsWith('tag: ')) {
+      const target = token.slice('tag: '.length).trim()
+      const name = target.startsWith('refs/tags/') ? target.slice('refs/tags/'.length) : target
+      pushBadge('tag', name)
+      continue
+    }
+    if (token.startsWith('refs/heads/')) {
+      pushBadge('local', token.slice('refs/heads/'.length))
+      continue
+    }
+    if (token.startsWith('refs/remotes/')) {
+      const remoteName = token.slice('refs/remotes/'.length)
+      if (remoteName.endsWith('/HEAD')) continue
+      pushBadge('remote', remoteName)
+      continue
+    }
+    if (token.startsWith('refs/')) {
+      // Ignore refs/stash, refs/notes, etc.
+      continue
+    }
+    if (token.endsWith('/HEAD')) continue
+    pushBadge('local', token)
+  }
+  badges.sort((a, b) => REF_BADGE_ORDER[a.kind] - REF_BADGE_ORDER[b.kind] || a.name.localeCompare(b.name))
+  return badges
+}
+
 function commit(fields: string[]): HistoryCommit {
-  const [oid = '', parents = '', author = '', date = '', subject = ''] = fields
-  return { oid, parents: parents.split(' ').filter(Boolean), author, date, subject }
+  const [oid = '', parents = '', author = '', date = '', rawSubject = ''] = fields
+  const sep = rawSubject.indexOf('\x1f')
+  const subject = sep === -1 ? rawSubject : rawSubject.slice(0, sep)
+  const refs = sep === -1 ? [] : parseCommitDecorations(rawSubject.slice(sep + 1))
+  return {
+    oid,
+    parents: parents.split(' ').filter(Boolean),
+    author,
+    date,
+    subject,
+    ...(refs.length === 0 ? {} : { refs }),
+  }
+}
+
+/** Resolve the latest commit OID across all branches (`--all`, excluding `refs/stash`). */
+async function resolveAllHistoryTip(
+  exec: Exec,
+  cwd: string,
+  tip?: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (signal?.aborted) throw new HistoryCancelledError()
+  if (tip !== undefined) {
+    if (!OID.test(tip)) throw new Error('Invalid history tip')
+    return tip
+  }
+  const result = await exec('git', ['log', '--exclude=refs/stash', '--all', '-1', '--format=%H'], {
+    cwd,
+    nonInteractive: true,
+    timeoutMs: HISTORY_TIMEOUT_MS,
+    ...(signal === undefined ? {} : { signal }),
+  })
+  if (result.cancelled === true || signal?.aborted) throw new HistoryCancelledError()
+  if (result.code !== 0) {
+    // Empty/unborn repository returns exit 128 on `git log`; treat as empty history.
+    if (/does not have any commits yet|your current branch .* does not have any commits/i.test(result.stderr)) {
+      return null
+    }
+    throw new GitError(['log', '--all'], result.code, result.stderr)
+  }
+  const resolved = result.stdout.trim()
+  if (resolved === '') return null
+  if (!OID.test(resolved)) throw new Error('Invalid resolved history tip')
+  return resolved
 }
 
 /** Explicit branch ref or HEAD, pinned to an immutable commit once known. Null is an unborn branch. */
@@ -202,12 +309,15 @@ export async function readAuthors(
   tip?: string,
   fresh = false,
   signal?: AbortSignal,
+  all = false,
 ): Promise<AuthorList> {
-  const resolved = await resolveHistoryTip(exec, cwd, ref, tip, signal)
+  const resolved = all
+    ? await resolveAllHistoryTip(exec, cwd, tip, signal)
+    : await resolveHistoryTip(exec, cwd, ref, tip, signal)
   if (resolved === null) return { tip: null, authors: [] }
   const scope = resolveAuthorScope(cwd)
   if (fresh) invalidateAuthorCache(scope)
-  const key = `${scope}\0${resolved}`
+  const key = `${scope}\0${all ? `all:${resolved}` : resolved}`
   const epoch = authorEpochs.get(scope) ?? 0
   const cached = authorCache.get(key)
   if (cached) return { tip: resolved, authors: rememberAuthors(key, cached) }
@@ -222,7 +332,10 @@ export async function readAuthors(
       waiters: 0,
       promise: Promise.resolve([]),
     }
-    const promise = run(exec, cwd, ['log', '-z', '--no-show-signature', '--encoding=UTF-8', '--format=%an', resolved, '--'], {
+    const logArgs = all
+      ? ['log', '-z', '--no-show-signature', '--encoding=UTF-8', '--format=%an', '--exclude=refs/stash', '--all', '--']
+      : ['log', '-z', '--no-show-signature', '--encoding=UTF-8', '--format=%an', resolved, '--']
+    const promise = run(exec, cwd, logArgs, {
       signal: controller.signal,
       onStdout: (chunk) => {
         streamed = true
@@ -256,6 +369,7 @@ export async function readAuthors(
 export interface HistoryFilter {
   readonly query?: string
   readonly author?: string
+  readonly all?: boolean
 }
 
 function escapeExtendedRegex(value: string): string {
@@ -270,8 +384,9 @@ function parseLogCommits(out: string): HistoryCommit[] {
   return commits
 }
 
-/** Resolve only an explicit branch ref or HEAD, then use immutable OIDs for paging.
- * Supports optional server-side `query` (subject text or commit hash prefix) and exact `author` filters. */
+/** Resolve only an explicit branch ref or HEAD (or all branches when `filter.all` is true),
+ * then use immutable OIDs for paging. Supports optional server-side `query` (subject text or
+ * commit hash prefix) and exact `author` filters. */
 export async function readHistory(
   exec: Exec,
   cwd: string,
@@ -282,11 +397,14 @@ export async function readHistory(
   filter?: HistoryFilter,
 ): Promise<CommitHistory> {
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) throw new Error('Invalid history offset')
-  const resolved = await resolveHistoryTip(exec, cwd, ref, tip, signal)
+  const all = filter?.all === true
+  const resolved = all
+    ? await resolveAllHistoryTip(exec, cwd, tip, signal)
+    : await resolveHistoryTip(exec, cwd, ref, tip, signal)
   if (resolved === null) return { tip: null, commits: [], next: null }
   const query = filter?.query?.trim() ?? ''
   const author = filter?.author?.trim() ?? ''
-  const args = ['log', '--topo-order', '--no-show-signature', '--encoding=UTF-8', '-z', `--format=${FORMAT}`,
+  const args = ['log', '--topo-order', '--decorate=full', '--no-show-signature', '--encoding=UTF-8', '-z', `--format=${FORMAT}`,
     `--max-count=${HISTORY_PAGE_SIZE + 1}`, `--skip=${offset}`]
   if (author !== '' || query !== '') {
     args.push('--extended-regexp')
@@ -297,26 +415,34 @@ export async function readHistory(
   if (query !== '') {
     args.push('--regexp-ignore-case', `--grep=${escapeExtendedRegex(query)}`)
   }
-  args.push(resolved, '--')
+  if (all) {
+    args.push('--exclude=refs/stash', '--all', '--')
+  } else {
+    args.push(resolved, '--')
+  }
   const out = await run(exec, cwd, args, signal === undefined ? undefined : { signal })
   let commits = parseLogCommits(out)
   const more = commits.length > HISTORY_PAGE_SIZE
   commits = commits.slice(0, HISTORY_PAGE_SIZE)
 
   // If the user searched by a hex commit hash prefix on page 0, also check
-  // whether that exact commit is reachable from `resolved` and include it first.
+  // whether that exact commit is reachable from `resolved` (or anywhere in `--all`) and include it first.
   if (offset === 0 && /^[0-9a-f]{4,64}$/i.test(query)) {
     try {
       const targetOid = (await run(exec, cwd, ['rev-parse', '--verify', '--end-of-options', `${query}^{commit}`], signal === undefined ? undefined : { signal })).trim()
       if (OID.test(targetOid) && !commits.some(c => c.oid === targetOid)) {
-        const ancestor = await exec('git', ['merge-base', '--is-ancestor', targetOid, resolved], {
-          cwd,
-          nonInteractive: true,
-          timeoutMs: HISTORY_TIMEOUT_MS,
-          ...(signal === undefined ? {} : { signal }),
-        })
-        if (ancestor.code === 0) {
-          const singleOut = await run(exec, cwd, ['log', '-1', '--no-show-signature', '--encoding=UTF-8', '-z', `--format=${FORMAT}`, targetOid, '--'], signal === undefined ? undefined : { signal })
+        let reachable = all
+        if (!all) {
+          const ancestor = await exec('git', ['merge-base', '--is-ancestor', targetOid, resolved], {
+            cwd,
+            nonInteractive: true,
+            timeoutMs: HISTORY_TIMEOUT_MS,
+            ...(signal === undefined ? {} : { signal }),
+          })
+          reachable = ancestor.code === 0
+        }
+        if (reachable) {
+          const singleOut = await run(exec, cwd, ['log', '-1', '--decorate=full', '--no-show-signature', '--encoding=UTF-8', '-z', `--format=${FORMAT}`, targetOid, '--'], signal === undefined ? undefined : { signal })
           const [matched] = parseLogCommits(singleOut)
           if (matched !== undefined && (author === '' || matched.author === author)) {
             commits = [matched, ...commits]
@@ -336,7 +462,7 @@ export async function readHistory(
  * process was another full spawn on top of a diff that show already computed. */
 export async function readCommit(exec: Exec, cwd: string, oid: string, signal?: AbortSignal): Promise<CommitDetail> {
   if (!OID.test(oid)) throw new Error('Invalid commit OID')
-  const out = await run(exec, cwd, ['show', '--first-parent', '--no-show-signature', '--encoding=UTF-8', '--numstat', '--no-renames', '--no-relative', `--format=${FORMAT}%x00%b`, '-z', oid, '--'], signal === undefined ? undefined : { signal })
+  const out = await run(exec, cwd, ['show', '--first-parent', '--decorate=full', '--no-show-signature', '--encoding=UTF-8', '--numstat', '--no-renames', '--no-relative', `--format=${FORMAT}%x00%b`, '-z', oid, '--'], signal === undefined ? undefined : { signal })
   const fields = out.split('\0')
   const info = commit(fields)
   let files = 0, added = 0, removed = 0, binaryFiles = 0

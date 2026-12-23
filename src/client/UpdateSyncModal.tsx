@@ -151,6 +151,7 @@ export function UpdateSyncModal({
   const isDirtyOnlyView = details.kind === 'dirty'
   const isIntegrate = details.source === 'integrate'
   const isCheckout = details.source === 'checkout'
+  const isCommitOp = details.source === 'commit'
 
   const [divergedChoice, setDivergedChoice] = useState<DivergedChoice>('rebase')
   const [dirtyChoice, setDirtyChoice] = useState<DirtyChoice>('autostash')
@@ -226,12 +227,22 @@ export function UpdateSyncModal({
   const branch = details.branch || 'HEAD'
   const upstream = details.upstream ?? '@{u}'
   const operation: UpdateInProgressOp = details.operation ?? 'merge'
-  const opLabel = operation === 'rebase' ? t('updateModal.opRebase') : t('updateModal.opMerge')
+  const opLabel = operation === 'rebase'
+    ? t('updateModal.opRebase')
+    : operation === 'cherry-pick'
+      ? t('updateModal.opCherryPick')
+      : operation === 'revert'
+        ? t('updateModal.opRevert')
+        : t('updateModal.opMerge')
   const opPill = details.kind === 'stash_conflict'
     ? t('updateModal.opStash')
     : operation === 'rebase'
       ? 'Rebase'
-      : 'Merge'
+      : operation === 'cherry-pick'
+        ? 'Cherry-Pick'
+        : operation === 'revert'
+          ? 'Revert'
+          : 'Merge'
   const promptText = useMemo(() => buildUpdateAgentPrompt(details, cwd, t), [details, cwd, t])
 
   const allResolved = isConflictView && unresolvedFiles.length === 0
@@ -242,8 +253,8 @@ export function UpdateSyncModal({
       ? (operation === 'rebase' ? t('updateModal.titleIntegrateRebase') : t('updateModal.titleIntegrateMerge'))
       : t('updateModal.titleUpdate')
   const a11yTitle = `${titleText} · ${repoName}`
-  const theirsActionLabel = isIntegrate || isCheckout ? t('updateModal.acceptTheirsIncoming') : t('updateModal.acceptTheirs')
-  const theirsStatusLabel = isIntegrate || isCheckout ? t('updateModal.statusTheirsIncoming') : t('updateModal.statusTheirs')
+  const theirsActionLabel = isIntegrate || isCheckout || isCommitOp ? t('updateModal.acceptTheirsIncoming') : t('updateModal.acceptTheirs')
+  const theirsStatusLabel = isIntegrate || isCheckout || isCommitOp ? t('updateModal.statusTheirsIncoming') : t('updateModal.statusTheirs')
   const stashResolvedLabel = isCheckout ? t('updateModal.checkoutStashResolved') : t('updateModal.stashAllResolved')
 
   const dialogClassName = isConflictView
@@ -357,7 +368,11 @@ export function UpdateSyncModal({
                   ? t('updateModal.busy')
                   : operation === 'rebase'
                     ? t('updateModal.continueRebaseBtn')
-                    : t('updateModal.finishMergeBtn')}
+                    : operation === 'cherry-pick'
+                      ? t('updateModal.continueCherryPickBtn')
+                      : operation === 'revert'
+                        ? t('updateModal.continueRevertBtn')
+                        : t('updateModal.finishMergeBtn')}
               </Button>
             )}
             {allResolved && !hasActiveOp && (
@@ -387,7 +402,7 @@ export function UpdateSyncModal({
             disabled={busy}
             onClick={() => {
               if (dirtyChoice === 'agent') onHandoffAgent(promptText)
-              else onExecute(isIntegrate ? operation : 'ff-only', true)
+              else onExecute(isIntegrate ? (operation === 'rebase' ? 'rebase' : 'merge') : 'ff-only', true)
             }}
           >
             {busy ? t('updateModal.busy') : submitLabel}

@@ -6,7 +6,7 @@
 import { basename, dirname, join, resolve } from 'node:path'
 import { mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { runPostCreateCopy, type CopyFilesSeams } from './copy-files.js'
-import { abortUpdate, addWorktree, addWorktreeAtCommit, addWorktreeCutout, appendWorktreeExclude, CancelledError, carryUncommittedChanges, CheckoutDirtyError, continueUpdate, countBranchAheadOfHead, createBranch, cutoutBranchName, deleteBranchWithOid, fastForwardMergeBranch, fetchAll, fetchRefToTip, fsDirExists, fsExcludeSeams, GitError, inspectWorktree, integrateBranch, isAbsoluteDir, isBranchMergedIntoHead, listRemotes, probeRemoteRef, probeRepo, probeWorkspaceGit, randomCutoutBranchName, readWorktreePrSha, removeWorktree, renameBranch, resolveBranch, resolveUpdateConflicts, restoreBranch, runPostCreateCommand, switchBranchWithStrategy, updateBranch, updateCleanWorktreeToCommit, UpdateRecoveryError, writeWorktreeBaseBranch, writeWorktreePrSha, type DirExists, type ExcludeSeams, type Exec, type LiveRun } from './git.js'
+import { abortUpdate, addWorktree, addWorktreeAtCommit, addWorktreeCutout, appendWorktreeExclude, CancelledError, carryUncommittedChanges, CheckoutDirtyError, cherryPickCommit, continueUpdate, countBranchAheadOfHead, createBranch, createTag, cutoutBranchName, deleteBranchWithOid, fastForwardMergeBranch, fetchAll, fetchRefToTip, fsDirExists, fsExcludeSeams, GitError, inspectWorktree, integrateBranch, isAbsoluteDir, isBranchMergedIntoHead, listRemotes, probeRemoteRef, probeRepo, probeWorkspaceGit, randomCutoutBranchName, readWorktreePrSha, removeWorktree, renameBranch, resetBranchToCommit, resolveBranch, resolveUpdateConflicts, restoreBranch, revertCommit, runPostCreateCommand, switchBranchWithStrategy, updateBranch, updateCleanWorktreeToCommit, UpdateRecoveryError, writeWorktreeBaseBranch, writeWorktreePrSha, type DirExists, type ExcludeSeams, type Exec, type LiveRun } from './git.js'
 import { readCheckedOutBranch } from './head.js'
 import { HistoryCancelledError, invalidateAuthorCache, readAuthors, readHistory, readCommit } from './history.js'
 import { classifyRemotes, fetchPrMeta, formatPrBaseLabel, loadPrContext, PrResolutionError, resolvePrTarget, type ForgeServiceLike } from './pr.js'
@@ -16,7 +16,7 @@ import { isAbsoluteConfigPath, sanitizeBranchDir } from './normalize.js'
 import { createProgressReader } from './progress.js'
 import { resolveRootDir } from './settings.js'
 import type {
-  ArmDeferredWorktreeBody, BranchIntegrateBody, BranchIntegrateMode, BranchIntegrateResult, CreateBranchBody, CreateBranchResult, CreateWorktreeBody, CreateWorktreeResult, DeferredPrCheckoutSpec, DeferredWorktreeActionBody, DeferredWorktreePhase, DeferredWorktreeSnapshot, DeferredWorktreeSpec, DeleteBranchBody, DeleteBranchResult, EnsureDirectoryBody, EnsureDirectoryResult, FetchBody, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeBody, InspectWorktreeResult, MergeCleanupBody, MergeCleanupResult, PathExistsResult, PushBody, PushPlan, PushPreview, PushPreviewBody, PushResult, PushPlanBody, PurgeDirectoryBody, PurgeDirectoryResult, RemoveWorktreeBody, RemoveWorktreeResult, RenameBranchBody, RenameBranchResult, RepoStatus, RestoreBranchBody, RestoreBranchResult, RouteError, SetSessionDirectoryBody, SetSessionDirectoryResult, SwitchBody, SwitchResult, SwitchStrategy, SyncEvent, UpdateAbortBody, UpdateAbortResult, UpdateBody, UpdateConflictSide, UpdateContinueBody, UpdateContinueResult, UpdateInProgressOp, UpdateResolveBody, UpdateResolveResult, UpdateResult, UpdateStrategy, WorktreesAllResult,
+  ArmDeferredWorktreeBody, BranchIntegrateBody, BranchIntegrateMode, BranchIntegrateResult, CommitCherryPickBody, CommitCherryPickResult, CommitResetBody, CommitResetMode, CommitResetResult, CommitRevertBody, CommitRevertResult, CreateBranchBody, CreateBranchResult, CreateTagBody, CreateTagResult, CreateWorktreeBody, CreateWorktreeResult, DeferredPrCheckoutSpec, DeferredWorktreeActionBody, DeferredWorktreePhase, DeferredWorktreeSnapshot, DeferredWorktreeSpec, DeleteBranchBody, DeleteBranchResult, EnsureDirectoryBody, EnsureDirectoryResult, FetchBody, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeBody, InspectWorktreeResult, MergeCleanupBody, MergeCleanupResult, PathExistsResult, PushBody, PushPlan, PushPreview, PushPreviewBody, PushResult, PushPlanBody, PurgeDirectoryBody, PurgeDirectoryResult, RemoveWorktreeBody, RemoveWorktreeResult, RenameBranchBody, RenameBranchResult, RepoStatus, RestoreBranchBody, RestoreBranchResult, RouteError, SetSessionDirectoryBody, SetSessionDirectoryResult, SwitchBody, SwitchResult, SwitchStrategy, SyncEvent, UpdateAbortBody, UpdateAbortResult, UpdateBody, UpdateConflictSide, UpdateContinueBody, UpdateContinueResult, UpdateInProgressOp, UpdateResolveBody, UpdateResolveResult, UpdateResult, UpdateStrategy, WorktreesAllResult,
 } from './wire.js'
 import type { DeferredCreateOutcome, DeferredWorktreeCoordinator } from './deferred-worktree.js'
 
@@ -97,7 +97,7 @@ export async function fsMkdirRecursive(path: string): Promise<void> {
 /** One route outcome: HTTP status plus the JSON body. */
 export interface RouteOutcome {
   status: number
-  body: AuthorList | CommitHistory | CommitDetail | PushPlan | PushPreview | PushResult | RepoStatus | HeadStatus | CreateWorktreeResult | SwitchResult | CreateBranchResult | FetchResult | UpdateResult | UpdateAbortResult | UpdateResolveResult | UpdateContinueResult | GroupWorkspacesResult | InspectWorktreeResult | RemoveWorktreeResult | PathExistsResult | EnsureDirectoryResult | WorktreesAllResult | PurgeDirectoryResult | SetSessionDirectoryResult | DeferredWorktreeSnapshot | PrContextResult | PrResolveResult | PrCheckoutResult | { ok: true } | RouteError
+  body: AuthorList | CommitHistory | CommitDetail | PushPlan | PushPreview | PushResult | RepoStatus | HeadStatus | CreateWorktreeResult | SwitchResult | CreateBranchResult | BranchIntegrateResult | CommitCherryPickResult | CommitRevertResult | CommitResetResult | CreateTagResult | FetchResult | UpdateResult | UpdateAbortResult | UpdateResolveResult | UpdateContinueResult | GroupWorkspacesResult | InspectWorktreeResult | RemoveWorktreeResult | PathExistsResult | EnsureDirectoryResult | WorktreesAllResult | PurgeDirectoryResult | SetSessionDirectoryResult | DeferredWorktreeSnapshot | PrContextResult | PrResolveResult | PrCheckoutResult | { ok: true } | RouteError
 }
 
 /** Uniform failure envelope. */
@@ -465,16 +465,17 @@ function isOutcome(value: unknown): value is RouteOutcome {
 }
 
 export async function handleHistory(deps: RouteDeps, body: unknown, signal?: AbortSignal): Promise<RouteOutcome> {
-  const parsed = readBody<HistoryBody>(body, ['repoPath', 'ref'], ['freshAuthors'], ['tip', 'offset', 'query', 'author'])
+  const parsed = readBody<HistoryBody>(body, ['repoPath', 'ref'], ['freshAuthors', 'all'], ['tip', 'offset', 'query', 'author'])
   if (isOutcome(parsed)) return parsed
   if (!isAbsoluteDir(parsed.repoPath)) return fail(400, '"repoPath" must be an absolute directory')
   if (parsed.offset !== undefined && !/^\d+$/.test(parsed.offset)) return fail(400, 'Invalid history offset')
   try {
     if (parsed.freshAuthors === true) invalidateAuthorCache(parsed.repoPath)
-    const filter = (parsed.query !== undefined || parsed.author !== undefined)
+    const filter = (parsed.query !== undefined || parsed.author !== undefined || parsed.all === true)
       ? {
           ...(parsed.query === undefined ? {} : { query: parsed.query }),
           ...(parsed.author === undefined ? {} : { author: parsed.author }),
+          ...(parsed.all === true ? { all: true } : {}),
         }
       : undefined
     return { status: 200, body: await readHistory(deps.exec, parsed.repoPath, parsed.ref, parsed.tip, Number(parsed.offset ?? 0), signal, filter) }
@@ -485,11 +486,11 @@ export async function handleHistory(deps: RouteDeps, body: unknown, signal?: Abo
 }
 
 export async function handleAuthors(deps: RouteDeps, body: unknown, signal?: AbortSignal): Promise<RouteOutcome> {
-  const parsed = readBody<AuthorsBody>(body, ['repoPath', 'ref'], ['fresh'], ['tip'])
+  const parsed = readBody<AuthorsBody>(body, ['repoPath', 'ref'], ['fresh', 'all'], ['tip'])
   if (isOutcome(parsed)) return parsed
   if (!isAbsoluteDir(parsed.repoPath)) return fail(400, '"repoPath" must be an absolute directory')
   try {
-    return { status: 200, body: await readAuthors(deps.exec, parsed.repoPath, parsed.ref, parsed.tip, parsed.fresh === true, signal) }
+    return { status: 200, body: await readAuthors(deps.exec, parsed.repoPath, parsed.ref, parsed.tip, parsed.fresh === true, signal, parsed.all === true) }
   } catch (error) {
     if (error instanceof HistoryCancelledError) return fail(499, error.message)
     return fail(400, error instanceof Error ? error.message : String(error))
@@ -1220,8 +1221,10 @@ async function handlePushAction(deps: RouteDeps, body: unknown, execute: boolean
 }
 
 const VALID_UPDATE_STRATEGIES = new Set<UpdateStrategy>(['ff-only', 'merge', 'rebase', 'reset-hard'])
-const VALID_UPDATE_OPS = new Set<UpdateInProgressOp>(['merge', 'rebase'])
+const VALID_UPDATE_OPS = new Set<UpdateInProgressOp>(['merge', 'rebase', 'cherry-pick', 'revert'])
 const VALID_CONFLICT_SIDES = new Set<UpdateConflictSide>(['ours', 'theirs'])
+const VALID_RESET_MODES = new Set<CommitResetMode>(['soft', 'mixed', 'hard'])
+const FULL_OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
 const MAX_RESOLVE_FILES = 200
 
 function isSafeRepoRelativePath(value: string): boolean {
@@ -1301,7 +1304,7 @@ export async function handleUpdateAbort(deps: RouteDeps, body: unknown): Promise
   const { repoPath, operation } = parsed
   if (!isAbsoluteDir(repoPath)) return fail(400, '"repoPath" must be an absolute directory')
   if (operation !== undefined && !VALID_UPDATE_OPS.has(operation)) {
-    return fail(400, 'body key "operation" must be "merge" or "rebase"')
+    return fail(400, 'body key "operation" must be one of merge, rebase, cherry-pick, revert')
   }
   try {
     const facts = await probeRepo(deps.exec, repoPath, deps.dirExists)
@@ -1310,7 +1313,7 @@ export async function handleUpdateAbort(deps: RouteDeps, body: unknown): Promise
     return { status: 200, body: result }
   } catch (error) {
     if (error instanceof GitError) return gitFailure(error)
-    if (error instanceof Error && error.message.includes('No merge or rebase')) {
+    if (error instanceof Error && error.message.includes('is currently in progress')) {
       return fail(400, error.message)
     }
     return fail(500, error instanceof Error ? error.message : String(error))
@@ -1383,7 +1386,7 @@ export async function handleUpdateContinue(deps: RouteDeps, body: unknown): Prom
   const { repoPath, operation } = parsed
   if (!isAbsoluteDir(repoPath)) return fail(400, '"repoPath" must be an absolute directory')
   if (operation !== undefined && !VALID_UPDATE_OPS.has(operation)) {
-    return fail(400, 'body key "operation" must be "merge" or "rebase"')
+    return fail(400, 'body key "operation" must be one of merge, rebase, cherry-pick, revert')
   }
   try {
     const facts = await probeRepo(deps.exec, repoPath, deps.dirExists)
@@ -1402,7 +1405,126 @@ export async function handleUpdateContinue(deps: RouteDeps, body: unknown): Prom
       }
     }
     if (error instanceof GitError) return gitFailure(error)
-    if (error instanceof Error && error.message.includes('No merge or rebase')) {
+    if (error instanceof Error && error.message.includes('is currently in progress')) {
+      return fail(400, error.message)
+    }
+    return fail(500, error instanceof Error ? error.message : String(error))
+  }
+}
+
+/**
+ * POST /commit-cherry-pick — cherry-pick one commit onto the queried checkout.
+ * Conflicts return 409 with `update` (`operation: 'cherry-pick'`) for the shared conflict resolver.
+ */
+export async function handleCherryPickCommit(deps: RouteDeps, body: unknown): Promise<RouteOutcome> {
+  const parsed = readBody<CommitCherryPickBody>(body, ['repoPath', 'oid'])
+  if (isOutcome(parsed)) return parsed
+  const { repoPath, oid } = parsed
+  if (!isAbsoluteDir(repoPath)) return fail(400, '"repoPath" must be an absolute directory')
+  if (!FULL_OID_RE.test(oid)) return fail(400, '"oid" must be a full commit hash')
+  try {
+    const facts = await probeRepo(deps.exec, repoPath, deps.dirExists)
+    if (facts === undefined) return fail(400, `"${repoPath}" is not inside a git repository`)
+    const result: CommitCherryPickResult = await cherryPickCommit(deps.exec, facts.toplevel, oid)
+    return { status: 200, body: result }
+  } catch (error) {
+    if (error instanceof UpdateRecoveryError) {
+      return {
+        status: error.httpStatus,
+        body: {
+          error: error.message,
+          code: `update_${error.details.kind}`,
+          update: error.details,
+        },
+      }
+    }
+    if (error instanceof GitError) return gitFailure(error)
+    return fail(500, error instanceof Error ? error.message : String(error))
+  }
+}
+
+/**
+ * POST /commit-revert — revert one commit on the queried checkout (`--no-edit`,
+ * automatically passing `-m 1` for merge commits). Conflicts return 409 with
+ * `update` (`operation: 'revert'`) for the shared conflict resolver.
+ */
+export async function handleRevertCommit(deps: RouteDeps, body: unknown): Promise<RouteOutcome> {
+  const parsed = readBody<CommitRevertBody>(body, ['repoPath', 'oid'])
+  if (isOutcome(parsed)) return parsed
+  const { repoPath, oid } = parsed
+  if (!isAbsoluteDir(repoPath)) return fail(400, '"repoPath" must be an absolute directory')
+  if (!FULL_OID_RE.test(oid)) return fail(400, '"oid" must be a full commit hash')
+  try {
+    const facts = await probeRepo(deps.exec, repoPath, deps.dirExists)
+    if (facts === undefined) return fail(400, `"${repoPath}" is not inside a git repository`)
+    const result: CommitRevertResult = await revertCommit(deps.exec, facts.toplevel, oid)
+    return { status: 200, body: result }
+  } catch (error) {
+    if (error instanceof UpdateRecoveryError) {
+      return {
+        status: error.httpStatus,
+        body: {
+          error: error.message,
+          code: `update_${error.details.kind}`,
+          update: error.details,
+        },
+      }
+    }
+    if (error instanceof GitError) return gitFailure(error)
+    return fail(500, error instanceof Error ? error.message : String(error))
+  }
+}
+
+/**
+ * POST /commit-reset — reset the queried checkout's current branch to `oid`
+ * with `soft`, `mixed`, or `hard` mode.
+ */
+export async function handleResetCommit(deps: RouteDeps, body: unknown): Promise<RouteOutcome> {
+  const parsed = readBody<CommitResetBody>(body, ['repoPath', 'oid', 'mode'])
+  if (isOutcome(parsed)) return parsed
+  const { repoPath, oid, mode } = parsed
+  if (!isAbsoluteDir(repoPath)) return fail(400, '"repoPath" must be an absolute directory')
+  if (!FULL_OID_RE.test(oid)) return fail(400, '"oid" must be a full commit hash')
+  if (!VALID_RESET_MODES.has(mode)) return fail(400, 'body key "mode" must be one of soft, mixed, hard')
+  try {
+    const facts = await probeRepo(deps.exec, repoPath, deps.dirExists)
+    if (facts === undefined) return fail(400, `"${repoPath}" is not inside a git repository`)
+    const result: CommitResetResult = await resetBranchToCommit(deps.exec, facts.toplevel, oid, mode)
+    return { status: 200, body: result }
+  } catch (error) {
+    if (error instanceof UpdateRecoveryError) {
+      return {
+        status: error.httpStatus,
+        body: {
+          error: error.message,
+          code: `update_${error.details.kind}`,
+          update: error.details,
+        },
+      }
+    }
+    if (error instanceof GitError) return gitFailure(error)
+    return fail(500, error instanceof Error ? error.message : String(error))
+  }
+}
+
+/**
+ * POST /tag-create — create a lightweight or annotated tag at `oid`.
+ */
+export async function handleCreateTag(deps: RouteDeps, body: unknown): Promise<RouteOutcome> {
+  const parsed = readBody<CreateTagBody>(body, ['repoPath', 'name', 'oid'], [], ['message'])
+  if (isOutcome(parsed)) return parsed
+  const { repoPath, name, oid, message } = parsed
+  if (!isAbsoluteDir(repoPath)) return fail(400, '"repoPath" must be an absolute directory')
+  if (name.trim() === '' || name.startsWith('-')) return fail(400, '"name" must be a valid non-empty tag name')
+  if (!FULL_OID_RE.test(oid)) return fail(400, '"oid" must be a full commit hash')
+  try {
+    const facts = await probeRepo(deps.exec, repoPath, deps.dirExists)
+    if (facts === undefined) return fail(400, `"${repoPath}" is not inside a git repository`)
+    const result: CreateTagResult = await createTag(deps.exec, facts.repoRoot, name, oid, message)
+    return { status: 200, body: result }
+  } catch (error) {
+    if (error instanceof GitError) return gitFailure(error)
+    if (error instanceof Error && (error.message.includes('Invalid tag name') || error.message.includes('Invalid commit OID'))) {
       return fail(400, error.message)
     }
     return fail(500, error instanceof Error ? error.message : String(error))

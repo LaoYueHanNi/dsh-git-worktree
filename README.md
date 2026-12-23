@@ -31,7 +31,7 @@
 | Capability | What you get |
 | --- | --- |
 | **IDEA-Style Branch Picker** | `/` folder hierarchy, local & remote groups, instant search, locate-current-branch, and colored `↗N` / `↙N` / `↗` / `!` tracking marks. |
-| **In-Place Commit Graph** | Expand the popup to browse real commit history & merge graphs across any branch with full-history server search, one-click SHA/message copy, commit-level branch/worktree actions, and Send to chat. |
+| **In-Place Commit Graph** | Expand the popup to browse single-branch or **All branches** history with inline HEAD/local/remote/tag ref badges, full-history server search, branch/worktree/tag creation, Cherry-Pick, Revert, Reset, Undo commit, and Send to chat. |
 | **One-Click Worktree Isolation** | Isolate sessions (and GitHub / GitLab / Gitea / Gitee PRs/MRs, including fork PRs) into `<repo>/.dsh/gitworktree/<branch>/`, with optional carry uncommitted changes and post-create setup command. |
 | **Safe Push, Update & Sync** | Compact push review dialog with tag options and explicit `force-with-lease`, fast-forward-only updates, and non-blocking floating progress cards. |
 | **Cross-Repo Worktree Manager** | Manage per-repo and legacy worktrees from **Settings → Plugins**, with merged badges, one-click **Clean up merged**, cascade branch delete (with 8s Undo restore), and merge-and-cleanup workflow. |
@@ -87,7 +87,7 @@ Existing worktree folders and plugin settings carry over untouched.
 
 - **Hierarchical branch tree**: treats `/` as collapsible folders with last-segment labels and centers the checked-out branch's chain on open. Local and remote branches split into two collapsible groups (a single remote strips its prefix).
 - **Search & tracking indicators**: bottom search preserves ancestor folders and highlights hits; toolbar buttons locate the current branch and expand/collapse all. Tracking rows show green `↗N` / blue `↙N` divergence, a bare green `↗` for unpublished branches (only when the repo has a remote), and `!` for missing upstreams.
-- **In-place commit graph**: expand the branch popup to browse branches on the left and their real commit history and merge graph on the right without checking anything out. Select a commit for author, date, full message (3-line preview expanding into a scrollable body), file summary, and one-click **Copy full hash** / **Copy message** buttons; right-click any commit to create a branch, cut a worktree, or **Send to chat**.
+- **In-place commit graph (IDEA Git Log style)**: expand the branch popup to browse branches on the left and real commit history and merge graphs on the right without checking anything out. Toggle **All branches** from the header for a repository-wide topology view; each commit displays compact colored pills for HEAD, local branches, remote branches, and tags (collapsing overflow into `+N`). Select a commit for author, date, full message (3-line preview expanding into a scrollable body), file summary, and one-click copy buttons; right-click any commit for grouped actions — **Copy hash / message** | **New branch… / Create worktree / New tag…** (lightweight or annotated) | **Cherry-Pick / Revert commit / Reset current branch to here…** (`Soft`/`Mixed`/`Hard`) / **Undo commit** (on HEAD) | **Send to chat**, with Cherry-Pick and Revert conflicts flowing directly into the shared conflict split view and Agent handoff.
 
 <p align="center">
   <img src="docs/images/commit-graph.png" alt="Branch popup with an in-place commit graph, tracking marks and the Worktrees group" width="100%" />
