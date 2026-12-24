@@ -615,6 +615,20 @@ export type GitWorktreeKey =
   | 'tagModal.messagePlaceholder'
   | 'tagModal.confirm'
   | 'tagModal.busy'
+  | 'menuFavorites'
+  | 'favoriteAddAria'
+  | 'favoriteRemoveAria'
+  | 'ctxFavorite'
+  | 'ctxUnfavorite'
+  | 'ctxDeleteRemote'
+  | 'deleteRemoteBranchAsk'
+  | 'deleteRemoteBranchBadge'
+  | 'deleteRemoteBranchWarn'
+  | 'deleteRemoteBranchConfirm'
+  | 'deleteRemoteBranchBusy'
+  | 'deleteRemoteBranchDone'
+  | 'deleteRemoteFailRefused'
+  | 'deleteRemoteFailNotFound'
 
 /** English dictionary — complete by construction. */
 export const en: Record<GitWorktreeKey, string> = {
@@ -1227,6 +1241,20 @@ export const en: Record<GitWorktreeKey, string> = {
   'tagModal.messagePlaceholder': 'Leave blank for a lightweight tag, or add text for an annotated tag',
   'tagModal.confirm': 'Create tag',
   'tagModal.busy': 'Creating…',
+  menuFavorites: 'Favorites',
+  favoriteAddAria: 'Add to favorites',
+  favoriteRemoveAria: 'Remove from favorites',
+  ctxFavorite: 'Add to favorites',
+  ctxUnfavorite: 'Remove from favorites',
+  ctxDeleteRemote: 'Delete remote branch…',
+  deleteRemoteBranchAsk: 'Permanently delete this remote branch?',
+  deleteRemoteBranchBadge: 'Remote',
+  deleteRemoteBranchWarn: 'This removes {branch} from the remote repository and cannot be undone here. Collaborators will no longer be able to fetch it.',
+  deleteRemoteBranchConfirm: 'Delete remote branch',
+  deleteRemoteBranchBusy: 'Deleting…',
+  deleteRemoteBranchDone: 'Deleted remote branch {branch}',
+  deleteRemoteFailRefused: 'The remote refused to delete this branch (it may be protected or blocked by a server hook): {detail}',
+  deleteRemoteFailNotFound: 'Remote branch {branch} no longer exists on the remote.',
 }
 
 /** 中文词典。 */
@@ -1840,4 +1868,18 @@ export const zh: Record<GitWorktreeKey, string> = {
   'tagModal.messagePlaceholder': '留空创建轻量标签，填写则创建附注标签',
   'tagModal.confirm': '创建标签',
   'tagModal.busy': '创建中…',
+  menuFavorites: '收藏',
+  favoriteAddAria: '收藏分支',
+  favoriteRemoveAria: '取消收藏',
+  ctxFavorite: '收藏分支',
+  ctxUnfavorite: '取消收藏',
+  ctxDeleteRemote: '删除远程分支…',
+  deleteRemoteBranchAsk: '永久删除此远程分支？',
+  deleteRemoteBranchBadge: '远程',
+  deleteRemoteBranchWarn: '将从远程仓库永久删除 {branch}，无法在此撤销，团队成员也将无法继续拉取该分支。',
+  deleteRemoteBranchConfirm: '删除远程分支',
+  deleteRemoteBranchBusy: '删除中…',
+  deleteRemoteBranchDone: '已删除远程分支 {branch}',
+  deleteRemoteFailRefused: '远程仓库拒绝删除该分支（可能为受保护分支或服务端钩子拦截）：{detail}',
+  deleteRemoteFailNotFound: '远程分支 {branch} 在远端已不存在。',
 }

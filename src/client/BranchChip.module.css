@@ -518,9 +518,30 @@
   cursor: pointer;
 }
 
-/* Trailing `···` row-action trigger: hidden at rest so long branch names and
- * ahead/behind indicators keep full width; revealed on hover, keyboard focus,
- * active selection (touch primary path), or while its menu is open. */
+/* Trailing star toggle & `···` row-action trigger: unstarred buttons stay
+ * hidden at rest so long branch names and ahead/behind indicators keep full
+ * width; starred branches stay visible in amber gold for instant scanning. */
+.menuRowStar {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  margin-right: 1px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-xs, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  cursor: pointer;
+}
+
+.menuRowStarActive {
+  display: inline-flex;
+  color: var(--dsw-alias-state-warn-primary, #e5a00d);
+}
+
 .menuRowMore {
   display: none;
   align-items: center;
@@ -537,6 +558,9 @@
   cursor: pointer;
 }
 
+.menuRow:focus-within .menuRowStar,
+.menuRowSelected .menuRowStar,
+.menuRowPicked .menuRowStar,
 .menuRow:focus-within .menuRowMore,
 .menuRowSelected .menuRowMore,
 .menuRowPicked .menuRowMore,
@@ -548,8 +572,13 @@
   .menuRow:hover {
     background: var(--dsw-alias-interactive-bg-hover);
   }
+  .menuRow:hover .menuRowStar,
   .menuRow:hover .menuRowMore {
     display: inline-flex;
+  }
+  .menuRowStar:hover {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-state-warn-primary, #e5a00d);
   }
   .menuRowMore:hover {
     background: var(--dsw-alias-interactive-bg-active);

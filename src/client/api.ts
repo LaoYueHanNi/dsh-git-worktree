@@ -19,9 +19,9 @@ export const fetchHistory = (body: HistoryBody, signal: AbortSignal): Promise<Ca
 export const fetchAuthors = (body: AuthorsBody, signal: AbortSignal): Promise<Call<AuthorList>> => graphRead(ROUTE_AUTHORS, body, signal)
 export const fetchCommit = (repoPath: string, oid: string, signal: AbortSignal): Promise<Call<CommitDetail>> => graphRead(ROUTE_COMMIT, { repoPath, oid }, signal)
 import type {
-  ArmDeferredWorktreeBody, BranchIntegrateMode, BranchIntegrateResult, CheckoutFailureDetails, CommitCherryPickResult, CommitResetMode, CommitResetResult, CommitRevertResult, CreateBranchResult, CreateTagResult, CreateWorktreeResult, DeferredWorktreeActionBody, DeferredWorktreeSnapshot, DeleteBranchResult, EnsureDirectoryResult, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeResult, MergeCleanupResult, PathExistsResult, PrCheckoutBody, PrCheckoutResult, PrContextResult, PrResolveBody, PrResolveResult, PurgeDirectoryResult, RemoveWorktreeResult, RenameBranchResult, RepoStatus, RestoreBranchResult, RouteError, SetSessionDirectoryResult, SwitchResult, SwitchStrategy, UpdateAbortResult, UpdateBody, UpdateConflictSide, UpdateContinueResult, UpdateFailureDetails, UpdateInProgressOp, UpdateResolveResult, UpdateResult, WorktreesAllResult,
+  ArmDeferredWorktreeBody, BranchIntegrateMode, BranchIntegrateResult, CheckoutFailureDetails, CommitCherryPickResult, CommitResetMode, CommitResetResult, CommitRevertResult, CreateBranchResult, CreateTagResult, CreateWorktreeResult, DeferredWorktreeActionBody, DeferredWorktreeSnapshot, DeleteBranchResult, DeleteRemoteBranchResult, EnsureDirectoryResult, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeResult, MergeCleanupResult, PathExistsResult, PrCheckoutBody, PrCheckoutResult, PrContextResult, PrResolveBody, PrResolveResult, PurgeDirectoryResult, RemoveWorktreeResult, RenameBranchResult, RepoStatus, RestoreBranchResult, RouteError, SetSessionDirectoryResult, SwitchResult, SwitchStrategy, UpdateAbortResult, UpdateBody, UpdateConflictSide, UpdateContinueResult, UpdateFailureDetails, UpdateInProgressOp, UpdateResolveResult, UpdateResult, WorktreesAllResult,
 } from '../wire.ts'
-import { ROUTE_BRANCH, ROUTE_BRANCH_DELETE, ROUTE_BRANCH_INTEGRATE, ROUTE_BRANCH_RENAME, ROUTE_BRANCH_RESTORE, ROUTE_COMMIT_CHERRY_PICK, ROUTE_COMMIT_RESET, ROUTE_COMMIT_REVERT, ROUTE_DEFERRED, ROUTE_DEFERRED_ACTION, ROUTE_DEFERRED_ARM, ROUTE_DEFERRED_EVENTS, ROUTE_ENSURE_DIRECTORY, ROUTE_EXISTS, ROUTE_FETCH, ROUTE_GROUP, ROUTE_HEAD, ROUTE_INSPECT, ROUTE_MERGE_CLEANUP, ROUTE_PR_CHECKOUT, ROUTE_PR_CONTEXT, ROUTE_PR_RESOLVE, ROUTE_PURGE, ROUTE_REMOVE, ROUTE_SESSION_CWD, ROUTE_STATUS, ROUTE_SWITCH, ROUTE_TAG_CREATE, ROUTE_UPDATE, ROUTE_UPDATE_ABORT, ROUTE_UPDATE_CONTINUE, ROUTE_UPDATE_RESOLVE, ROUTE_WORKTREE, ROUTE_WORKTREES_ALL } from '../wire.ts'
+import { ROUTE_BRANCH, ROUTE_BRANCH_DELETE, ROUTE_BRANCH_INTEGRATE, ROUTE_BRANCH_RENAME, ROUTE_BRANCH_RESTORE, ROUTE_COMMIT_CHERRY_PICK, ROUTE_COMMIT_RESET, ROUTE_COMMIT_REVERT, ROUTE_DEFERRED, ROUTE_DEFERRED_ACTION, ROUTE_DEFERRED_ARM, ROUTE_DEFERRED_EVENTS, ROUTE_ENSURE_DIRECTORY, ROUTE_EXISTS, ROUTE_FETCH, ROUTE_GROUP, ROUTE_HEAD, ROUTE_INSPECT, ROUTE_MERGE_CLEANUP, ROUTE_PR_CHECKOUT, ROUTE_PR_CONTEXT, ROUTE_PR_RESOLVE, ROUTE_PURGE, ROUTE_REMOTE_BRANCH_DELETE, ROUTE_REMOVE, ROUTE_SESSION_CWD, ROUTE_STATUS, ROUTE_SWITCH, ROUTE_TAG_CREATE, ROUTE_UPDATE, ROUTE_UPDATE_ABORT, ROUTE_UPDATE_CONTINUE, ROUTE_UPDATE_RESOLVE, ROUTE_WORKTREE, ROUTE_WORKTREES_ALL } from '../wire.ts'
 
 /** One route call outcome: the parsed body, or the error envelope text (+ optional structured code). */
 type Call<T> =
@@ -367,6 +367,15 @@ export function requestDeleteBranch(repoPath: string, name: string, force = fals
     name,
     ...(force ? { force: true } : {}),
   })
+}
+
+/**
+ * Delete a branch on its remote repository (`git push --delete`).
+ * @param repoPath - absolute directory inside the repository.
+ * @param branch - full remote-tracking branch name (`<remote>/<branch>`).
+ */
+export function requestDeleteRemoteBranch(repoPath: string, branch: string): Promise<Call<DeleteRemoteBranchResult>> {
+  return post<DeleteRemoteBranchResult>(ROUTE_REMOTE_BRANCH_DELETE, { repoPath, branch })
 }
 
 /**

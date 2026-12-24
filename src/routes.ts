@@ -6,7 +6,7 @@
 import { basename, dirname, join, resolve } from 'node:path'
 import { mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { runPostCreateCopy, type CopyFilesSeams } from './copy-files.js'
-import { abortUpdate, addWorktree, addWorktreeAtCommit, addWorktreeCutout, appendWorktreeExclude, CancelledError, carryUncommittedChanges, CheckoutDirtyError, cherryPickCommit, continueUpdate, countBranchAheadOfHead, createBranch, createTag, cutoutBranchName, deleteBranchWithOid, fastForwardMergeBranch, fetchAll, fetchRefToTip, fsDirExists, fsExcludeSeams, GitError, inspectWorktree, integrateBranch, isAbsoluteDir, isBranchMergedIntoHead, listRemotes, probeRemoteRef, probeRepo, probeWorkspaceGit, randomCutoutBranchName, readWorktreePrSha, removeWorktree, renameBranch, resetBranchToCommit, resolveBranch, resolveUpdateConflicts, restoreBranch, revertCommit, runPostCreateCommand, switchBranchWithStrategy, updateBranch, updateCleanWorktreeToCommit, UpdateRecoveryError, writeWorktreeBaseBranch, writeWorktreePrSha, type DirExists, type ExcludeSeams, type Exec, type LiveRun } from './git.js'
+import { abortUpdate, addWorktree, addWorktreeAtCommit, addWorktreeCutout, appendWorktreeExclude, CancelledError, carryUncommittedChanges, CheckoutDirtyError, cherryPickCommit, continueUpdate, countBranchAheadOfHead, createBranch, createTag, cutoutBranchName, deleteBranchWithOid, deleteRemoteBranch, fastForwardMergeBranch, fetchAll, fetchRefToTip, fsDirExists, fsExcludeSeams, GitError, inspectWorktree, integrateBranch, isAbsoluteDir, isBranchMergedIntoHead, listRemotes, probeRemoteRef, probeRepo, probeWorkspaceGit, randomCutoutBranchName, readWorktreePrSha, removeWorktree, renameBranch, resetBranchToCommit, resolveBranch, resolveUpdateConflicts, restoreBranch, revertCommit, runPostCreateCommand, switchBranchWithStrategy, updateBranch, updateCleanWorktreeToCommit, UpdateRecoveryError, writeWorktreeBaseBranch, writeWorktreePrSha, type DirExists, type ExcludeSeams, type Exec, type LiveRun } from './git.js'
 import { readCheckedOutBranch } from './head.js'
 import { HistoryCancelledError, invalidateAuthorCache, readAuthors, readHistory, readCommit } from './history.js'
 import { classifyRemotes, fetchPrMeta, formatPrBaseLabel, loadPrContext, PrResolutionError, resolvePrTarget, type ForgeServiceLike } from './pr.js'
@@ -16,7 +16,7 @@ import { isAbsoluteConfigPath, sanitizeBranchDir } from './normalize.js'
 import { createProgressReader } from './progress.js'
 import { resolveRootDir } from './settings.js'
 import type {
-  ArmDeferredWorktreeBody, BranchIntegrateBody, BranchIntegrateMode, BranchIntegrateResult, CommitCherryPickBody, CommitCherryPickResult, CommitResetBody, CommitResetMode, CommitResetResult, CommitRevertBody, CommitRevertResult, CreateBranchBody, CreateBranchResult, CreateTagBody, CreateTagResult, CreateWorktreeBody, CreateWorktreeResult, DeferredPrCheckoutSpec, DeferredWorktreeActionBody, DeferredWorktreePhase, DeferredWorktreeSnapshot, DeferredWorktreeSpec, DeleteBranchBody, DeleteBranchResult, EnsureDirectoryBody, EnsureDirectoryResult, FetchBody, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeBody, InspectWorktreeResult, MergeCleanupBody, MergeCleanupResult, PathExistsResult, PushBody, PushPlan, PushPreview, PushPreviewBody, PushResult, PushPlanBody, PurgeDirectoryBody, PurgeDirectoryResult, RemoveWorktreeBody, RemoveWorktreeResult, RenameBranchBody, RenameBranchResult, RepoStatus, RestoreBranchBody, RestoreBranchResult, RouteError, SetSessionDirectoryBody, SetSessionDirectoryResult, SwitchBody, SwitchResult, SwitchStrategy, SyncEvent, UpdateAbortBody, UpdateAbortResult, UpdateBody, UpdateConflictSide, UpdateContinueBody, UpdateContinueResult, UpdateInProgressOp, UpdateResolveBody, UpdateResolveResult, UpdateResult, UpdateStrategy, WorktreesAllResult,
+  ArmDeferredWorktreeBody, BranchIntegrateBody, BranchIntegrateMode, BranchIntegrateResult, CommitCherryPickBody, CommitCherryPickResult, CommitResetBody, CommitResetMode, CommitResetResult, CommitRevertBody, CommitRevertResult, CreateBranchBody, CreateBranchResult, CreateTagBody, CreateTagResult, CreateWorktreeBody, CreateWorktreeResult, DeferredPrCheckoutSpec, DeferredWorktreeActionBody, DeferredWorktreePhase, DeferredWorktreeSnapshot, DeferredWorktreeSpec, DeleteBranchBody, DeleteBranchResult, DeleteRemoteBranchBody, DeleteRemoteBranchResult, EnsureDirectoryBody, EnsureDirectoryResult, FetchBody, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeBody, InspectWorktreeResult, MergeCleanupBody, MergeCleanupResult, PathExistsResult, PushBody, PushPlan, PushPreview, PushPreviewBody, PushResult, PushPlanBody, PurgeDirectoryBody, PurgeDirectoryResult, RemoveWorktreeBody, RemoveWorktreeResult, RenameBranchBody, RenameBranchResult, RepoStatus, RestoreBranchBody, RestoreBranchResult, RouteError, SetSessionDirectoryBody, SetSessionDirectoryResult, SwitchBody, SwitchResult, SwitchStrategy, SyncEvent, UpdateAbortBody, UpdateAbortResult, UpdateBody, UpdateConflictSide, UpdateContinueBody, UpdateContinueResult, UpdateInProgressOp, UpdateResolveBody, UpdateResolveResult, UpdateResult, UpdateStrategy, WorktreesAllResult,
 } from './wire.js'
 import type { DeferredCreateOutcome, DeferredWorktreeCoordinator } from './deferred-worktree.js'
 
@@ -97,7 +97,7 @@ export async function fsMkdirRecursive(path: string): Promise<void> {
 /** One route outcome: HTTP status plus the JSON body. */
 export interface RouteOutcome {
   status: number
-  body: AuthorList | CommitHistory | CommitDetail | PushPlan | PushPreview | PushResult | RepoStatus | HeadStatus | CreateWorktreeResult | SwitchResult | CreateBranchResult | BranchIntegrateResult | CommitCherryPickResult | CommitRevertResult | CommitResetResult | CreateTagResult | FetchResult | UpdateResult | UpdateAbortResult | UpdateResolveResult | UpdateContinueResult | GroupWorkspacesResult | InspectWorktreeResult | RemoveWorktreeResult | PathExistsResult | EnsureDirectoryResult | WorktreesAllResult | PurgeDirectoryResult | SetSessionDirectoryResult | DeferredWorktreeSnapshot | PrContextResult | PrResolveResult | PrCheckoutResult | { ok: true } | RouteError
+  body: AuthorList | CommitHistory | CommitDetail | PushPlan | PushPreview | PushResult | RepoStatus | HeadStatus | CreateWorktreeResult | SwitchResult | CreateBranchResult | DeleteRemoteBranchResult | BranchIntegrateResult | CommitCherryPickResult | CommitRevertResult | CommitResetResult | CreateTagResult | FetchResult | UpdateResult | UpdateAbortResult | UpdateResolveResult | UpdateContinueResult | GroupWorkspacesResult | InspectWorktreeResult | RemoveWorktreeResult | PathExistsResult | EnsureDirectoryResult | WorktreesAllResult | PurgeDirectoryResult | SetSessionDirectoryResult | DeferredWorktreeSnapshot | PrContextResult | PrResolveResult | PrCheckoutResult | { ok: true } | RouteError
 }
 
 /** Uniform failure envelope. */
@@ -382,6 +382,7 @@ function gitFailure(error: GitError): RouteOutcome {
     || error.stderr.includes('is not a registered worktree')
     || error.stderr.includes('worktree has uncommitted changes')
     || error.stderr.includes("couldn't find remote ref")
+    || error.stderr.includes('remote ref does not exist')
   return fail(usage ? 400 : 500, error.message)
 }
 
@@ -988,6 +989,33 @@ export async function handleRestoreBranch(deps: RouteDeps, body: unknown): Promi
     const restored = await restoreBranch(deps.exec, facts.repoRoot, name, oid.trim())
     invalidateAuthorCache(facts.repoRoot)
     const result: RestoreBranchResult = restored
+    return { status: 200, body: result }
+  } catch (error) {
+    if (error instanceof GitError) return gitFailure(error)
+    return fail(500, error instanceof Error ? error.message : String(error))
+  }
+}
+
+/**
+ * POST /remote-branch-delete — delete a branch on its remote repository
+ * (`git push --delete -- <remote> refs/heads/<branch>`). Rejects invalid
+ * remote prefixes, leading dashes, and `<remote>/HEAD`.
+ */
+export async function handleDeleteRemoteBranch(deps: RouteDeps, body: unknown): Promise<RouteOutcome> {
+  const parsed = readBody<DeleteRemoteBranchBody>(body, ['repoPath', 'branch'])
+  if (isOutcome(parsed)) return parsed
+  const { repoPath, branch } = parsed
+  if (!isAbsoluteDir(repoPath)) return fail(400, '"repoPath" must be an absolute directory')
+  const trimmed = branch.trim()
+  if (trimmed === '') return fail(400, '"branch" must be non-empty')
+  if (trimmed.startsWith('-')) return fail(400, '"branch" must not start with "-"')
+  if (!trimmed.includes('/') || trimmed.endsWith('/HEAD')) return fail(400, '"branch" must be a valid remote branch (<remote>/<branch>)')
+  try {
+    const facts = await probeRepo(deps.exec, repoPath, deps.dirExists)
+    if (facts === undefined) return fail(400, `"${repoPath}" is not inside a git repository`)
+    const deleted = await deleteRemoteBranch(deps.exec, facts.repoRoot, trimmed)
+    invalidateAuthorCache(facts.repoRoot)
+    const result: DeleteRemoteBranchResult = deleted
     return { status: 200, body: result }
   } catch (error) {
     if (error instanceof GitError) return gitFailure(error)

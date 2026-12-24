@@ -73,8 +73,10 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import { branchNameIssue, localBranchName } from '../normalize.ts'
 import type { BranchEntry, BranchIntegrateMode, CheckoutFailureDetails, CommitResetMode, HistoryCommit, PushBody, RepoStatus, UpdateConflictSide, UpdateFailureDetails, UpdateInProgressOp, UpdateStrategy, WorktreeEntry } from '../wire.ts'
-import { fetchStatus, requestCherryPickCommit, requestCreateBranch, requestCreateTag, requestDeleteBranch, requestFetch, requestInspectWorktree, requestIntegrateBranch, requestMergeCleanupWorktree, requestPush, requestRenameBranch, requestResetCommit, requestRestoreBranch, requestRevertCommit, requestSwitch, requestUpdate, requestUpdateAbort, requestUpdateContinue, requestUpdateResolve, requestWorktree, requestWorktreeCutout } from './api.ts'
+import { fetchStatus, requestCherryPickCommit, requestCreateBranch, requestCreateTag, requestDeleteBranch, requestDeleteRemoteBranch, requestFetch, requestInspectWorktree, requestIntegrateBranch, requestMergeCleanupWorktree, requestPush, requestRenameBranch, requestResetCommit, requestRestoreBranch, requestRevertCommit, requestSwitch, requestUpdate, requestUpdateAbort, requestUpdateContinue, requestUpdateResolve, requestWorktree, requestWorktreeCutout } from './api.ts'
 import { sendReferenceToChat } from './composer-insert.ts'
+import { removeFavoriteBranch, renameFavoriteBranch } from './favorite-branches.ts'
+import { classifyPushFailure, gitOutput } from './push-error.ts'
 import { selectSessionDirectory } from './session-directory.ts'
 import { subscribeCheckedOutBranch } from './head-poll.ts'
 import { CommitResetModal } from './CommitResetModal.tsx'
@@ -146,7 +148,7 @@ interface StatusState {
  * (keep-open, no confirmation step); the confirms left are the ones with
  * real consequences to spell out or inputs to carry. */
 interface ConfirmState {
-  kind: 'worktree' | 'worktree-cutout' | 'delete' | 'remove-worktree'
+  kind: 'worktree' | 'worktree-cutout' | 'delete' | 'delete-remote' | 'remove-worktree'
   branch: string
   /** True when `branch` names a REMOTE branch (an `origin/feat-x` row):
    * the worktree confirm creates the twin plus its worktree — the ask line
@@ -999,9 +1001,10 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     if (cwd === undefined) return 'no session directory'
     const result = await requestRenameBranch(cwd, name, newName)
     if (!result.ok) return result.error
+    renameFavoriteBranch(repo.facts?.repoRoot ?? cwd, name, newName)
     await refresh()
     return undefined
-  }, true, onSettled), [cwd, refresh, runGuarded])
+  }, true, onSettled), [cwd, refresh, repo.facts?.repoRoot, runGuarded])
 
   /** Restore a recently deleted local branch from its captured tip OID. */
   const restoreDeletedBranch = useCallback(async (repoRoot: string, branch: string, oid: string): Promise<void> => {
@@ -1057,6 +1060,47 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
           },
     )
   }, [blocked, cwd, noteBranchSync, pushToast, refresh, repo.facts?.repoRoot, restoreDeletedBranch, showError, t])
+
+  /** Delete-remote-branch flow: POST /remote-branch-delete (`git push --delete`). */
+  const doDeleteRemoteBranch = useCallback(async (fullName: string): Promise<void> => {
+    if (blocked()) return
+    if (cwd === undefined) {
+      showError('no session directory')
+      return
+    }
+    busyRef.current = true
+    setBusy(true)
+    const result = await requestDeleteRemoteBranch(cwd, fullName)
+    busyRef.current = false
+    setBusy(false)
+    if (currentCwdRef.current !== cwd) return
+    if (!result.ok) {
+      const detail = gitOutput(result.error)
+      if (/remote ref does not exist|unable to delete/i.test(result.error)) {
+        pushToast(t('deleteRemoteFailNotFound', { branch: fullName }))
+        setConfirm(null)
+        await refresh()
+        noteBranchSync()
+        return
+      }
+      const pushKind = classifyPushFailure(result.error)
+      if (pushKind === 'auth') {
+        pushToast(t('pushFailAuth'))
+        return
+      }
+      if (pushKind === 'refused') {
+        pushToast(t('deleteRemoteFailRefused', { detail }))
+        return
+      }
+      showError(detail)
+      return
+    }
+    removeFavoriteBranch(repo.facts?.repoRoot ?? cwd, result.fullName)
+    setConfirm(null)
+    await refresh()
+    noteBranchSync()
+    pushToast(t('deleteRemoteBranchDone', { branch: result.fullName }), 'success')
+  }, [blocked, cwd, noteBranchSync, pushToast, refresh, repo.facts?.repoRoot, showError, t])
 
   /** Stage the worktree removal confirm from a RIGHT-CLICKED worktree row:
    * the dialog lands immediately and the inspect fills its fact lines in
@@ -1889,11 +1933,13 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
                 ? t('deleteBranchForceAsk', { branch: confirm.branch, n: confirm.ahead })
                 : t('deleteBranchForceAskUnknown', { branch: confirm.branch }))
             : t('deleteBranchAsk', { branch: confirm.branch }))
-        : confirm.kind === 'remove-worktree'
-          ? t('worktreeRemove.desc')
-          : confirm.remote === true
-            ? t('worktreeAskRemote')
-            : t(existingWorktree !== undefined ? 'worktreeAskReuse' : 'worktreeAskNew', { branch: confirmLocalName }),
+        : confirm.kind === 'delete-remote'
+          ? t('deleteRemoteBranchAsk')
+          : confirm.kind === 'remove-worktree'
+            ? t('worktreeRemove.desc')
+            : confirm.remote === true
+              ? t('worktreeAskRemote')
+              : t(existingWorktree !== undefined ? 'worktreeAskReuse' : 'worktreeAskNew', { branch: confirmLocalName }),
     ...confirm.kind === 'remove-worktree'
       ? {
           targetBranch: confirm.branch,
@@ -1902,26 +1948,40 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
           ...(confirm.path === undefined ? {} : { targetPath: confirm.path }),
           details: removalDetails,
         }
-      : {
-          targetBranch: confirm.remote === true
-            ? confirm.branch
-            : confirm.kind === 'worktree'
-              ? confirmLocalName
-              : /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(confirm.branch)
-                ? confirm.branch.slice(0, 7)
-                : confirm.branch,
-        },
+      : confirm.kind === 'delete-remote'
+        ? {
+            targetBranch: confirm.branch,
+            targetBadge: t('deleteRemoteBranchBadge'),
+            targetBadgeTone: 'warning' as const,
+            details: (
+              <div className={css.popDetailBanner} role="status">
+                <span className={css.popDotWarn} aria-hidden="true" />
+                <span>{t('deleteRemoteBranchWarn', { branch: confirm.branch })}</span>
+              </div>
+            ),
+          }
+        : {
+            targetBranch: confirm.remote === true
+              ? confirm.branch
+              : confirm.kind === 'worktree'
+                ? confirmLocalName
+                : /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(confirm.branch)
+                  ? confirm.branch.slice(0, 7)
+                  : confirm.branch,
+          },
     ...(confirmBeforeDraft === undefined ? {} : { beforeDraft: confirmBeforeDraft }),
     ...(confirmFooterOption === undefined ? {} : { footerOption: confirmFooterOption }),
     confirmLabel: busy
-      ? (confirm.kind === 'delete' ? t('deleteBranchBusy') : confirm.kind === 'remove-worktree' ? t('worktreeRemove.busy') : t('worktreeBusy'))
+      ? (confirm.kind === 'delete' ? t('deleteBranchBusy') : confirm.kind === 'delete-remote' ? t('deleteRemoteBranchBusy') : confirm.kind === 'remove-worktree' ? t('worktreeRemove.busy') : t('worktreeBusy'))
       : confirm.kind === 'remove-worktree'
         ? t('worktreeRemove.menu')
-        : confirm.kind === 'delete' && confirm.forceDelete === true
-          ? t('deleteBranchForceConfirm')
-          : t('actionConfirm'),
+        : confirm.kind === 'delete-remote'
+          ? t('deleteRemoteBranchConfirm')
+          : confirm.kind === 'delete' && confirm.forceDelete === true
+            ? t('deleteBranchForceConfirm')
+            : t('actionConfirm'),
     cancelLabel: t('actionCancel'),
-    ...(confirm.kind === 'delete' || confirm.kind === 'remove-worktree' ? { danger: true } : {}),
+    ...(confirm.kind === 'delete' || confirm.kind === 'delete-remote' || confirm.kind === 'remove-worktree' ? { danger: true } : {}),
     busy,
     // The cutout dialog carries an optional new-branch name: leaving it blank
     // generates a random branch name automatically.
@@ -1937,6 +1997,8 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     onConfirm: () => {
       if (confirm.kind === 'delete') {
         void doDeleteBranch(confirm.branch, confirm.forceDelete === true)
+      } else if (confirm.kind === 'delete-remote') {
+        void doDeleteRemoteBranch(confirm.branch)
       } else if (confirm.kind === 'remove-worktree') {
         if (confirm.path !== undefined) void doRemoveWorktree(confirm.path, confirm.branch, removeDeleteBranch)
       } else if (confirm.kind === 'worktree-cutout' && !cutoutValid) {
@@ -1978,6 +2040,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
         defaultGraph={openGraphByDefault()}
         branchEpoch={branchEpoch}
         repoPath={cwd ?? facts.repoRoot}
+        repoRoot={facts.repoRoot}
         anchorRef={chipRef}
         rows={rows}
         currentBranch={facts.currentBranch}
@@ -2026,6 +2089,9 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
           // The confirm flyout's anchor was staged by the row menu (it
           // knows the row element); here we only stage the dialog itself.
           setConfirm({ kind: 'delete', branch })
+        }}
+        onDeleteRemote={(branch) => {
+          setConfirm({ kind: 'delete-remote', branch, remote: true })
         }}
         onIntegrate={(branch, mode) => { void doIntegrateBranch(branch, mode) }}
         onCherryPickCommit={(oid) => { void doCherryPickCommit(oid) }}

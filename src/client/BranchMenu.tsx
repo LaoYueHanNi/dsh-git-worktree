@@ -122,6 +122,11 @@ import { dispatchBranchMenuKeyDown } from './branch-keyboard.ts'
 import { PrCheckoutGlyph } from './CheckoutPrModal.tsx'
 import { CommitGraph } from './CommitGraph.tsx'
 import { formatBranchChatRef, sendReferenceToChat } from './composer-insert.ts'
+import {
+  getFavoriteBranches,
+  subscribeFavoriteBranches,
+  toggleFavoriteBranch,
+} from './favorite-branches.ts'
 import { hostFrameTop } from './frame-top.ts'
 import { graphOpenAfter } from './graph-open.ts'
 import { emitToast, hasGlobalToastHost } from './toast-bus.ts'
@@ -277,6 +282,8 @@ export function PopConfirmBody({
 /** Full props: anchor + data + confirm bundle + callbacks + locale seat. */
 export interface BranchMenuProps {
   repoPath: string
+  /** Canonical main repository root used as the persistence scope for favorite branches (falls back to `repoPath`). */
+  repoRoot?: string
   /** Whether the popup shows. */
   open: boolean
   /** The chip element — the popup's bottom edge pins just above its top. */
@@ -359,6 +366,8 @@ export interface BranchMenuProps {
    * 删除分支 after the confirm flyout; success keeps the menu open and the
    * refreshed rows drop the row. */
   onDelete: (branch: string) => void
+  /** Stage deletion of a REMOTE branch (`<remote>/<branch>`) with confirmation. */
+  onDeleteRemote?: (branch: string) => void
   /** Merge another branch into the current branch, or rebase the current branch
    * onto it (offered on non-current branch rows in the main checkout). */
   onIntegrate?: (branch: string, mode: BranchIntegrateMode) => void
@@ -507,6 +516,21 @@ function ChatSendGlyph({ size = 14 }: { size?: number }) {
         d="M14 2.5 L7.2 9.3 M14 2.5 L9.8 14 L7.2 9.3 L2.5 6.7 L14 2.5 Z"
         stroke="currentColor"
         strokeWidth={1.3}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+/** Star glyph for favorite/unfavorite row button and context menu action. */
+function StarGlyph({ filled = false, size = 14 }: { filled?: boolean; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill={filled ? 'currentColor' : 'none'} aria-hidden="true">
+      <path
+        d="M8 2.2 L9.75 5.75 L13.65 6.32 L10.82 9.07 L11.49 12.96 L8 11.12 L4.51 12.96 L5.18 9.07 L2.35 6.32 L6.25 5.75 Z"
+        stroke="currentColor"
+        strokeWidth={1.25}
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -684,9 +708,17 @@ const clearTooltip = (button: HTMLButtonElement): void => {
  * @returns null while closed or unplaced; otherwise the portaled card (+flyout).
  */
 export function BranchMenu({
-  open, repoPath, anchorRef, rows, currentBranch, confirm, onSelect, canCreate, canAdopt, canWorktree, onWorktree, onCutWorktree, onRemoveWorktree, inWorktree = false, onMergeCleanup, worktreeRemovalBlocked, onCreate, onRename, onDelete, onIntegrate, onCherryPickCommit, onRevertCommit, onResetCommit, onUndoCommit, onCreateTag, busy, onFetch, fetchBusy, onUpdate, onPush, onCheckoutPr, hasRemotes, updateBusy, onClose, defaultGraph = false, branchEpoch = 0, sandboxGitWriteRestricted = false, t,
+  open, repoPath, repoRoot, anchorRef, rows, currentBranch, confirm, onSelect, canCreate, canAdopt, canWorktree, onWorktree, onCutWorktree, onRemoveWorktree, inWorktree = false, onMergeCleanup, worktreeRemovalBlocked, onCreate, onRename, onDelete, onDeleteRemote, onIntegrate, onCherryPickCommit, onRevertCommit, onResetCommit, onUndoCommit, onCreateTag, busy, onFetch, fetchBusy, onUpdate, onPush, onCheckoutPr, hasRemotes, updateBusy, onClose, defaultGraph = false, branchEpoch = 0, sandboxGitWriteRestricted = false, t,
 }: BranchMenuProps) {
   const cardRef = useRef<HTMLDivElement>(null)
+  const favoriteScope = repoRoot ?? repoPath
+  const [favoriteKeys, setFavoriteKeys] = useState<readonly string[]>(() => getFavoriteBranches(favoriteScope))
+  useEffect(() => {
+    const sync = (): void => { setFavoriteKeys([...getFavoriteBranches(favoriteScope)]) }
+    sync()
+    return subscribeFavoriteBranches(sync)
+  }, [favoriteScope])
+  const favoriteKeySet = useMemo(() => new Set(favoriteKeys), [favoriteKeys])
   const [sandboxNoticeDismissed, setSandboxNoticeDismissed] = useState<boolean>(getSandboxNoticeDismissed)
   useEffect(() => {
     const sync = (): void => { setSandboxNoticeDismissed(getSandboxNoticeDismissed()) }
@@ -778,6 +810,7 @@ export function BranchMenu({
    * list leads with the local branches. The WORKTREE group starts open
    * unconditionally — it is the blank session's quick-hop entry, always
    * worth its few rows. */
+  const [favoritesGroupOpen, setFavoritesGroupOpen] = useState(true)
   const [localGroupOpen, setLocalGroupOpen] = useState(true)
   const [remoteGroupOpen, setRemoteGroupOpen] = useState(true)
   const [worktreeGroupOpen, setWorktreeGroupOpen] = useState(true)
@@ -968,11 +1001,13 @@ export function BranchMenu({
     ...collectFolderPaths(remoteTree).map(p => groupKey('remote', p)),
   ], [localTree, remoteTree])
   const allExpanded = folderPaths.every(p => expanded.has(p)) && localGroupOpen && remoteGroupOpen
+    && (favoriteKeys.length === 0 || favoritesGroupOpen)
     && (!canAdopt || worktreeGroupOpen)
   const toggleAll = (): void => {
     // The group headers join the toggle scope: one button opens (or
     // collapses) the whole tree, headers included.
     const next = !allExpanded
+    setFavoritesGroupOpen(next)
     setLocalGroupOpen(next)
     setRemoteGroupOpen(next)
     setWorktreeGroupOpen(next)
@@ -1022,6 +1057,7 @@ export function BranchMenu({
     const localPaths = collectFolderPaths(buildTree(current.localRows)).map(p => groupKey('local', p))
     const remotePaths = collectFolderPaths(buildTree(current.remoteDisplayRows)).map(p => groupKey('remote', p))
     const many = currentRows.length > TREE_MIN_ROWS
+    setFavoritesGroupOpen(true)
     setLocalGroupOpen(true)
     setRemoteGroupOpen(!many)
     setWorktreeGroupOpen(true)
@@ -1354,9 +1390,17 @@ export function BranchMenu({
       if (active.closest('[data-commit-history]') !== null || active.closest('[role="toolbar"]') !== null) return
       if (ctxStateRef.current !== null) return
 
-      const leaves = [...card.querySelectorAll<HTMLButtonElement>('button[role="menuitem"][data-branch]')]
+      const rawLeaves = [...card.querySelectorAll<HTMLButtonElement>('button[role="menuitem"][data-branch]')]
+      const leaves: HTMLButtonElement[] = []
+      const seenLeaves = new Set<string>()
+      for (const btn of rawLeaves) {
+        const branch = btn.dataset.branch ?? ''
+        if (branch === '' || seenLeaves.has(branch)) continue
+        seenLeaves.add(branch)
+        leaves.push(btn)
+      }
       const isSearchInput = inputRef.current !== null && active === inputRef.current
-      const leafNames = leaves.map(b => b.dataset.branch ?? '').filter(Boolean)
+      const leafNames = leaves.map(b => b.dataset.branch ?? '')
 
       dispatchBranchMenuKeyDown(
         {
@@ -1681,6 +1725,57 @@ export function BranchMenu({
   /** Trailing `···` button on every actionable row: opens/toggles the same
    * context menu anchored to the button, giving touch and non-right-click
    * users full access to every verb without adding a second semantics. */
+  /** Canonical favorite key for a row display name: full `<remote>/<branch>` for remote rows, local name otherwise. */
+  const favoriteKeyFor = (row: BranchRow | null, displayName: string): string =>
+    row?.kind === 'remote' ? (grouped.remoteNameMap.get(displayName) ?? displayName) : displayName
+
+  /** Ordered visible favorite rows present in this menu snapshot (deduped by canonical key). */
+  const favoriteEntries = (() => {
+    if (favoriteKeys.length === 0) return [] as Array<{ row: BranchRow; displayName: string; actionKey: string }>
+    const byKey = new Map<string, { row: BranchRow; displayName: string; actionKey: string }>()
+    for (const row of grouped.localRows) {
+      byKey.set(row.name, { row, displayName: row.name, actionKey: row.name })
+    }
+    for (const row of pickableWorktreeRows) {
+      byKey.set(row.name, { row, displayName: row.name, actionKey: row.name })
+    }
+    for (const row of grouped.remoteDisplayRows) {
+      const actionKey = grouped.remoteNameMap.get(row.name) ?? row.name
+      byKey.set(actionKey, { row, displayName: row.name, actionKey })
+    }
+    const list: Array<{ row: BranchRow; displayName: string; actionKey: string }> = []
+    for (const key of favoriteKeys) {
+      const found = byKey.get(key)
+      if (found !== undefined) list.push(found)
+    }
+    return list
+  })()
+
+  /** Trailing star button on every branch row (sibling to the menuitem button). */
+  const renderStarButton = (row: BranchRow | null, displayName: string): React.ReactNode => {
+    const actionKey = favoriteKeyFor(row, displayName)
+    const starred = favoriteKeySet.has(actionKey)
+    const aria = starred ? t('favoriteRemoveAria') : t('favoriteAddAria')
+    return (
+      <button
+        type="button"
+        tabIndex={-1}
+        className={starred ? `${css.menuRowStar} ${css.menuRowStarActive}` : css.menuRowStar}
+        data-branch-star={actionKey}
+        aria-label={aria}
+        title={aria}
+        aria-pressed={starred}
+        onClick={(event) => {
+          event.stopPropagation()
+          if (guardActive()) return
+          toggleFavoriteBranch(favoriteScope, actionKey)
+        }}
+      >
+        <StarGlyph filled={starred} size={13} />
+      </button>
+    )
+  }
+
   const renderMoreButton = (row: BranchRow | null, name: string): React.ReactNode => (
     <button
       type="button"
@@ -1729,9 +1824,44 @@ export function BranchMenu({
         {renderArrows(node.leaf)}
         {node.path === currentBranch && <IconCheckOutlineRegular size={14} />}
       </button>
+      {renderStarButton(node.leaf, node.path)}
       {renderMoreButton(node.leaf, node.path)}
     </div>
   )
+
+  const renderFavoriteLeaf = (entry: { row: BranchRow; displayName: string; actionKey: string }): React.ReactNode => {
+    const { row, displayName, actionKey } = entry
+    const shownLabel = row.kind === 'remote' ? actionKey : displayName
+    return (
+      <div
+        key={`fav:${actionKey}`}
+        data-favorite-row="true"
+        className={rowClass(displayName)}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          setCtx({ row, name: displayName, x: event.clientX, y: event.clientY })
+        }}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          data-branch={displayName}
+          data-kind={row.kind}
+          data-favorite-branch={actionKey}
+          className={css.menuRowButton}
+          title={row.path}
+          style={{ paddingLeft: 8 + 12 + LEAF_CHEVRON_SLOT }}
+          {...rowEvents(displayName)}
+        >
+          <span className={css.menuRowLabel}>{renderLabel(shownLabel)}</span>
+          {renderArrows(row)}
+          {displayName === currentBranch && <IconCheckOutlineRegular size={14} />}
+        </button>
+        {renderStarButton(row, displayName)}
+        {renderMoreButton(row, displayName)}
+      </div>
+    )
+  }
 
   /** One flat worktree row: a direct hop target, one per linked worktree
    * — no tree (worktree names rarely fork, and the group is a launcher,
@@ -1764,6 +1894,7 @@ export function BranchMenu({
         {renderArrows(row)}
         {row.name === currentBranch && <IconCheckOutlineRegular size={14} />}
       </button>
+      {renderStarButton(row, row.name)}
       {renderMoreButton(row, row.name)}
     </div>
   )
@@ -1836,6 +1967,7 @@ export function BranchMenu({
               {renderArrows(node.leaf)}
               {node.path === currentBranch && <IconCheckOutlineRegular size={14} />}
             </button>
+            {renderStarButton(node.leaf, node.path)}
             {renderMoreButton(node.leaf, node.path)}
           </div>,
         )
@@ -1935,7 +2067,18 @@ export function BranchMenu({
         })
       }
       const syncGroup = buildSyncGroup()
+      const favKey = favoriteKeyFor(row, name)
+      const isFav = favoriteKeySet.has(favKey)
       const utilityGroup: CtxMenuItem[] = [
+        {
+          id: 'favorite',
+          label: isFav ? t('ctxUnfavorite') : t('ctxFavorite'),
+          icon: <StarGlyph filled={isFav} size={14} />,
+          run: () => {
+            setCtx(null)
+            toggleFavoriteBranch(favoriteScope, favKey)
+          },
+        },
         {
           id: 'copy',
           label: t('ctxCopyPath'),
@@ -2069,7 +2212,18 @@ export function BranchMenu({
         })
       }
       const syncGroup = buildSyncGroup()
+      const favKey = favoriteKeyFor(row, name)
+      const isFav = favoriteKeySet.has(favKey)
       const utilityGroup: CtxMenuItem[] = [
+        {
+          id: 'favorite',
+          label: isFav ? t('ctxUnfavorite') : t('ctxFavorite'),
+          icon: <StarGlyph filled={isFav} size={14} />,
+          run: () => {
+            setCtx(null)
+            toggleFavoriteBranch(favoriteScope, favKey)
+          },
+        },
         {
           id: 'copy',
           label: t('ctxCopyName'),
@@ -2128,6 +2282,22 @@ export function BranchMenu({
             },
           })
         }
+      }
+      if (canCreate && row?.kind === 'remote' && onDeleteRemote !== undefined) {
+        const remoteFullName = remoteNameMapRef.current.get(name) ?? name
+        maintenanceGroup.push({
+          id: 'delete-remote',
+          label: t('ctxDeleteRemote'),
+          icon: <IconTrashOutlineRegular size={14} />,
+          danger: true,
+          run: () => {
+            confirmRef.current?.onCancel()
+            markPoint()
+            setCtx(null)
+            stagePending(buttonOf(name), name)
+            onDeleteRemote(remoteFullName)
+          },
+        })
       }
       ctxGroups.push(primaryGroup, integrateGroup, worktreeGroup, syncGroup, utilityGroup, maintenanceGroup)
     }
@@ -2302,6 +2472,13 @@ export function BranchMenu({
             <div className={css.menuRows} role="presentation" ref={holdRowsCenter}>
               {needle === '' ? (
                 <>
+                  {favoriteEntries.length > 0 && (
+                    <>
+                      {renderGroupHeader(t('menuFavorites'), favoriteEntries.length, favoritesGroupOpen,
+                        () => setFavoritesGroupOpen(value => !value))}
+                      {favoritesGroupOpen && favoriteEntries.map(renderFavoriteLeaf)}
+                    </>
+                  )}
                   {grouped.localRows.length > 0 && renderGroupHeader(t('menuLocalBranches'), grouped.localRows.length, localGroupOpen,
                     () => setLocalGroupOpen(value => !value))}
                   {localGroupOpen && renderTree(localTree, 1, 'local:')}
@@ -2321,11 +2498,21 @@ export function BranchMenu({
                   )}
                 </>
               ) : (() => {
+                const favoriteMatches = favoriteEntries.filter(entry =>
+                  entry.displayName.toLowerCase().includes(needle)
+                  || entry.actionKey.toLowerCase().includes(needle),
+                )
                 const localSearch = renderSearchTree(localTree, 1, 'local:')
                 const worktreeMatches = pickableWorktreeRows.filter(row => row.name.toLowerCase().includes(needle))
                 const remoteSearch = renderSearchTree(remoteTree, 1, 'remote:')
                 return (
                   <>
+                    {favoriteMatches.length > 0 && (
+                      <>
+                        {renderGroupHeader(t('menuFavorites'), favoriteMatches.length, true)}
+                        {favoriteMatches.map(renderFavoriteLeaf)}
+                      </>
+                    )}
                     {localSearch.count > 0 && (
                       <>
                         {renderGroupHeader(t('menuLocalBranches'), localSearch.count, true)}

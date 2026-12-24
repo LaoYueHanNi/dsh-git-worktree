@@ -353,6 +353,7 @@ describe('BranchMenu trailing more button & Windows sandbox notice', () => {
       zh.ctxCreate,
       zh.ctxWorktree,
       zh.ctxPush,
+      zh.ctxFavorite,
       zh.ctxCopyName,
       zh.ctxSendToChat,
       zh.ctxRename,

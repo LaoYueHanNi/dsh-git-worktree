@@ -929,6 +929,73 @@ export async function restoreBranch(exec: Exec, repoRoot: string, name: string, 
 }
 
 /**
+ * Split a canonical `<remote>/<branch>` reference against the repository's
+ * configured remotes using longest-prefix matching (supporting remotes or
+ * branch names that contain `/`). Rejects empty segments, leading dashes,
+ * NUL bytes, and `<remote>/HEAD`.
+ */
+export function parseRemoteBranchName(
+  remotes: readonly string[],
+  fullRemoteBranch: string,
+): { remote: string; branch: string } | null {
+  const trimmed = fullRemoteBranch.trim()
+  if (trimmed === '' || trimmed.startsWith('-') || trimmed.includes('\0')) return null
+  const ordered = [...remotes]
+    .map(r => r.trim())
+    .filter(r => r !== '')
+    .sort((a, b) => b.length - a.length)
+  for (const remote of ordered) {
+    const prefix = `${remote}/`
+    if (!trimmed.startsWith(prefix)) continue
+    const branch = trimmed.slice(prefix.length)
+    if (branch === '' || branch === 'HEAD' || branch.startsWith('-') || branch.includes('\0')) {
+      return null
+    }
+    return { remote, branch }
+  }
+  return null
+}
+
+/**
+ * Delete a branch on a remote repository (`git push --delete -- <remote> refs/heads/<branch>`).
+ * Uses the explicit `refs/heads/` namespace so a same-named remote tag can never
+ * be deleted accidentally, and runs non-interactively so credential prompts
+ * never hang the host process.
+ */
+export async function deleteRemoteBranch(
+  exec: Exec,
+  repoRoot: string,
+  fullRemoteBranch: string,
+): Promise<{ remote: string; branch: string; fullName: string }> {
+  const remotesRaw = await git(exec, repoRoot, ['remote'])
+  const remotes = remotesRaw.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  const parsed = parseRemoteBranchName(remotes, fullRemoteBranch)
+  if (parsed === null) {
+    throw new GitError(
+      ['push', '--delete', fullRemoteBranch],
+      1,
+      `fatal: invalid remote branch "${fullRemoteBranch}"`,
+    )
+  }
+  const { remote, branch } = parsed
+  const refSpec = `refs/heads/${branch}`
+  const res = await exec('git', ['push', '--delete', '--', remote, refSpec], {
+    cwd: repoRoot,
+    nonInteractive: true,
+  })
+  if (res.code !== 0) {
+    throw new GitError(['push', '--delete', remote, refSpec], res.code, res.stderr)
+  }
+  // Ensure stale local remote-tracking ref is also removed even when the remote
+  // branch was already gone and `git push --delete` succeeded idempotently.
+  await exec('git', ['update-ref', '-d', `refs/remotes/${remote}/${branch}`], {
+    cwd: repoRoot,
+    nonInteractive: true,
+  }).catch(() => undefined)
+  return { remote, branch, fullName: `${remote}/${branch}` }
+}
+
+/**
  * Fast-forward merge `branch` into the current checkout at `toplevel`.
  * Uses `--ff-only` so diverged histories or dirty conflicts abort cleanly
  * without leaving merge state or modifying files.

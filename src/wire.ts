@@ -106,6 +106,10 @@ export const ROUTE_BRANCH_RENAME = `${ROUTE_PREFIX}/branch-rename`
  * `force: true` is explicitly confirmed). */
 export const ROUTE_BRANCH_DELETE = `${ROUTE_PREFIX}/branch-delete`
 
+/** POST ROUTE_PREFIX/remote-branch-delete — delete a REMOTE branch
+ * (`git push --delete -- <remote> refs/heads/<branch>`). */
+export const ROUTE_REMOTE_BRANCH_DELETE = `${ROUTE_PREFIX}/remote-branch-delete`
+
 /** POST ROUTE_PREFIX/branch-restore — restore a recently deleted LOCAL branch
  * at its recorded tip OID (`git branch <name> <oid>`, never overwrites). */
 export const ROUTE_BRANCH_RESTORE = `${ROUTE_PREFIX}/branch-restore`
@@ -557,6 +561,24 @@ export interface DeleteBranchResult {
   branch: string
   /** Recorded tip OID before deletion, enabling one-click undo restore. */
   oid?: string
+}
+
+/** POST remote-branch-delete request body. */
+export interface DeleteRemoteBranchBody {
+  /** Any directory inside the repository. */
+  repoPath: string
+  /** Full remote-tracking branch name (`<remote>/<branch>`). */
+  branch: string
+}
+
+/** POST remote-branch-delete response body. */
+export interface DeleteRemoteBranchResult {
+  /** Remote name that received the deletion. */
+  remote: string
+  /** Branch name deleted on the remote (without remote prefix). */
+  branch: string
+  /** Canonical `<remote>/<branch>` display name. */
+  fullName: string
 }
 
 /** POST branch-restore request body. */

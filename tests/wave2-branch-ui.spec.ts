@@ -105,6 +105,7 @@ vi.mock('../src/client/api.ts', () => ({
   requestCreateTag: vi.fn(),
   requestCherryPickCommit: vi.fn(),
   requestDeleteBranch: vi.fn(),
+  requestDeleteRemoteBranch: vi.fn(),
   requestFetch: vi.fn(),
   requestInspectWorktree: vi.fn(),
   requestIntegrateBranch: vi.fn(),
