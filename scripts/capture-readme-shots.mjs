@@ -30,10 +30,12 @@ import { buildDemoRepo, DEMO_ROOT_DEFAULT } from './demo-repo.mjs'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
 const OUT_DIR = path.join(REPO_ROOT, 'docs', 'images')
-const KIMI_BASE = process.env.KIMI_WEBBRIDGE_URL || 'http://127.0.0.1:10086'
+const IS_WIN = process.platform === 'win32'
+let KIMI_BASE = process.env.KIMI_WEBBRIDGE_URL || 'http://127.0.0.1:10086'
 const SESSION_NAME = 'dsh-git-worktree-readme-shots'
 const PROFILE = 'web'
 const ALL_SHOTS = ['commit-graph', 'branch-menu', 'push-dialog', 'worktree-group', 'checkout-pr', 'worktree-manager']
+const DEMO_FAVORITES = ['main', 'feature/checkout-flow']
 
 const PICKER_OVERLAY = `# Makes the adaptive directory picker resolve the in-browser dialog (mirrors deepseek-harness apps/web/tests/pin-browse-picker.overlay.yml).
 - id: connection
@@ -43,12 +45,13 @@ const PICKER_OVERLAY = `# Makes the adaptive directory picker resolve the in-bro
 
 function parseArgs(argv) {
   const o = {
-    url: '', only: [...ALL_SHOTS], langs: ['en', 'zh'], port: 3190, home: '/tmp/dsh-gwt-shots-home',
+    url: '', webbridge: KIMI_BASE, only: [...ALL_SHOTS], langs: ['en', 'zh'], port: 3190, home: '/tmp/dsh-gwt-shots-home',
     demoRoot: DEMO_ROOT_DEFAULT, width: 1560, height: 1180, dpr: 2, build: true, keep: false,
   }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--url') o.url = argv[++i]
+    else if (a === '--webbridge') o.webbridge = argv[++i]
     else if (a === '--only') o.only = argv[++i].split(',').map(s => s.trim()).filter(Boolean)
     else if (a === '--lang') { const v = argv[++i]; o.langs = v === 'both' ? ['en', 'zh'] : v.split(',') }
     else if (a === '--port') o.port = Number(argv[++i])
@@ -60,10 +63,12 @@ function parseArgs(argv) {
     else if (a === '--no-build') o.build = false
     else if (a === '--keep') o.keep = true
     else if (a === '--help' || a === '-h') {
-      console.log(`Usage: node scripts/capture-readme-shots.mjs [--only ${ALL_SHOTS.join(',')}] [--lang en|zh|both] [--port 3190] [--home <dir>] [--url <running-server-url>] [--no-build] [--keep]`)
+      console.log(`Usage: node scripts/capture-readme-shots.mjs [--only ${ALL_SHOTS.join(',')}] [--lang en|zh|both] [--port 3190] [--home <dir>] [--url <running-server-url>] [--webbridge http://127.0.0.1:10087] [--no-build] [--keep]`)
       process.exit(0)
     }
   }
+  o.home = path.resolve(o.home)
+  o.demoRoot = path.resolve(o.demoRoot)
   return o
 }
 
@@ -125,8 +130,8 @@ const PAGE_HELPERS = `(() => {
 })()`
 const ensureHelpers = () => evalJs(PAGE_HELPERS)
 const clickText = async (texts, root = 'document') => evalJs(`(() => window.__gwt.click(${JSON.stringify(texts)}, ${root}))()`)
-const mustClick = async (texts, what) => {
-  if (!(await clickText(texts))) throw new Error(`Could not click ${what || texts.join('/')}`)
+const mustClick = async (texts, what, root = 'document') => {
+  if (!(await clickText(texts, root))) throw new Error(`Could not click ${what || texts.join('/')}`)
 }
 const escape = () => evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
 
@@ -173,8 +178,8 @@ async function addWorkspace(repoPath) {
   })()`)
   await waitFor(`(() => { const d = window.__gwt.dialogs()[0]; return Boolean(d && !d.querySelector('input')) })()`, 5000, 'picker navigated to path')
   await sleep(300)
-  await mustClick(['打开', 'Open'], 'picker Open')
-  await waitFor(`!window.__gwt.dialogs().length && document.body.innerText.includes('acme-shop')`, 10000, 'workspace acme-shop in sidebar')
+  await mustClick(['打开', 'Open'], 'picker Open', 'window.__gwt.dialogs()[0]')
+  await waitFor(`!window.__gwt.dialogs().length && document.body.innerText.includes('acme-shop')`, 15000, 'workspace acme-shop in sidebar')
   await sleep(600)
 }
 
@@ -213,6 +218,17 @@ async function resetUi() {
   await sleep(250)
 }
 
+/** Stars the demo favorite branches via real UI buttons so the Favorites group is visible. */
+async function ensureDemoFavorites() {
+  for (const branch of DEMO_FAVORITES) {
+    await evalJs(`(() => {
+      const btn = document.querySelector('button[data-branch-star=' + ${JSON.stringify(JSON.stringify(branch))} + ']')
+      if (btn && btn.getAttribute('aria-pressed') !== 'true') btn.click()
+    })()`)
+    await sleep(120)
+  }
+}
+
 /** Opens the composer branch popup; `graph` forces the commit graph open/closed. */
 async function openBranchPopup(graph) {
   await resetUi()
@@ -231,7 +247,13 @@ async function openBranchPopup(graph) {
   } else if (graph) {
     await waitFor(`window.__gwt.find(['关闭图谱', 'Close graph'])`, 4000, 'graph opened')
   }
+  if (graph) {
+    // Ensure the left branch tree column is visible whenever the commit graph is open.
+    if (await clickText(['显示分支列表', 'Show branches'])) await sleep(250)
+  }
   await clickText(['全部展开', 'Expand all'])
+  await sleep(250)
+  await ensureDemoFavorites()
   await waitFor(`!document.body.innerText.includes('Loading commits') && !document.body.innerText.includes('正在读取提交')`, 6000, 'graph loaded')
   await sleep(400)
 }
@@ -243,13 +265,19 @@ async function capture(clipExpr, outName, pad = 24) {
   if (!clip) throw new Error(`No clip for ${outName}`)
   const vw = await evalJs('innerWidth'), vh = await evalJs('innerHeight')
   const sidebar = await evalJs('window.__gwt.sidebarRight()')
+  const lm = await cdp('Page.getLayoutMetrics')
+  const zoom = lm?.cssVisualViewport?.zoom || 1
   const x = Math.max(sidebar + 4, Math.floor(clip.x - pad))
   const y = Math.max(0, Math.floor(clip.y - pad))
   const w = Math.min(vw - x, Math.ceil(clip.x + clip.width + pad - x))
   const h = Math.min(vh - y, Math.ceil(clip.y + clip.height + pad - y))
   await evalJs(`(() => { const el = document.getElementById('kimi-webbridge-agent-visuals'); if (el) el.style.setProperty('display', 'none', 'important') })()`)
   await sleep(200)
-  const res = await cdp('Page.captureScreenshot', { format: 'png', fromSurface: true, clip: { x, y, width: w, height: h, scale: 1 } })
+  const res = await cdp('Page.captureScreenshot', {
+    format: 'png',
+    fromSurface: true,
+    clip: { x: x * zoom, y: y * zoom, width: w * zoom, height: h * zoom, scale: 1 },
+  })
   await evalJs(`document.getElementById('kimi-webbridge-agent-visuals')?.style.removeProperty('display')`)
   const b64 = res?.data || res?.result?.data
   if (!b64) throw new Error(`No image data for ${outName}`)
@@ -257,7 +285,7 @@ async function capture(clipExpr, outName, pad = 24) {
   const outPath = path.join(OUT_DIR, fileName)
   fs.mkdirSync(OUT_DIR, { recursive: true })
   fs.writeFileSync(outPath, Buffer.from(b64, 'base64'))
-  console.log(`  [saved] docs/images/${fileName} (${w}x${h} css px, ${Math.round(fs.statSync(outPath).size / 1024)} KB)`)
+  console.log(`  [saved] docs/images/${fileName} (${w}x${h} css px, zoom=${zoom.toFixed(2)}, ${Math.round(fs.statSync(outPath).size / 1024)} KB)`)
 }
 
 const POPUP_CLIP = `window.__gwt.rect([...window.__gwt.menus(), ...window.__gwt.dialogs(), window.__gwt.composer()])`
@@ -289,7 +317,7 @@ const SHOTS = {
       row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 30, clientY: r.top + r.height / 2, button: 2 }))
     })()`)
     await waitFor(`window.__gwt.menus().length >= 1`, 4000, 'row context menu')
-    await mustClick(['推送', 'Push'], 'Push menu item')
+    await mustClick(['推送…', 'Push…', '推送', 'Push'], 'Push menu item')
     await waitFor(`window.__gwt.dialogs().some(d => /Push|推送/.test(d.textContent || ''))`, 6000, 'push dialog')
     await waitFor(`!document.body.innerText.match(/Checking remote|正在校验|Loading/)`, 6000, 'push preview loaded').catch(() => {})
     await sleep(800)
@@ -298,6 +326,16 @@ const SHOTS = {
   },
   async 'worktree-group'() {
     await openBranchPopup(false)
+    // Collapse `feature` and `release` folders (spaced out past the layout-shift guard)
+    // so Favorites, Local, Worktrees and Remote groups all appear cleanly in one frame.
+    for (const folder of ['release', 'feature']) {
+      await sleep(350)
+      await evalJs(`(() => {
+        const btn = [...document.querySelectorAll('button[aria-expanded="true"]')].find(el => new RegExp('^\\\\s*' + ${JSON.stringify(folder)} + '\\\\b', 'i').test(el.textContent || ''))
+        if (btn) btn.click()
+      })()`)
+    }
+    await sleep(350)
     await capture(POPUP_CLIP, 'worktree-group')
   },
   async 'checkout-pr'() {
@@ -329,7 +367,8 @@ const SHOTS = {
 // ───────────────────────── Environment ─────────────────────────
 
 function sh(cmd, args, env = {}) {
-  return execFileSync(cmd, args, { cwd: REPO_ROOT, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8' })
+  const bin = IS_WIN ? `${cmd}.cmd` : cmd
+  return execFileSync(bin, args, { cwd: REPO_ROOT, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', shell: IS_WIN })
 }
 
 function ensureProfile(home) {
@@ -347,8 +386,8 @@ function startServer(home, port) {
   fs.rmSync(path.join(home, 'sessions'), { recursive: true, force: true })
   const overlay = path.join(home, 'picker.overlay.yml')
   fs.writeFileSync(overlay, PICKER_OVERLAY)
-  const child = spawn('dsh', ['--profile', PROFILE, '--patch', overlay, '--no-open', '--port', String(port)], {
-    env: { ...process.env, DSH_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'],
+  const child = spawn(IS_WIN ? 'dsh.cmd' : 'dsh', ['--profile', PROFILE, '--patch', overlay, '--no-open', '--port', String(port)], {
+    env: { ...process.env, DSH_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'], shell: IS_WIN,
   })
   return new Promise((resolve, reject) => {
     let buf = ''
@@ -366,6 +405,7 @@ function startServer(home, port) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2))
+  KIMI_BASE = opts.webbridge
   const status = await fetch(`${KIMI_BASE}/status`, { signal: AbortSignal.timeout(8000) }).then(r => r.json()).catch(() => null)
   if (!status?.extension_connected) throw new Error(`Kimi WebBridge extension is not connected at ${KIMI_BASE}`)
 
@@ -404,7 +444,13 @@ async function main() {
   } finally {
     try { await cdp('Emulation.clearDeviceMetricsOverride') } catch { /* tab may already be closed */ }
     if (TAB_ID && !opts.keep) { try { await kimiCmd('close_tab') } catch { /* already closed */ } }
-    if (server && !opts.keep) server.child.kill('SIGTERM')
+    if (server && !opts.keep) {
+      if (IS_WIN && server.child.pid) {
+        try { execFileSync('taskkill', ['/PID', String(server.child.pid), '/T', '/F'], { stdio: 'ignore' }) } catch { /* already exited */ }
+      } else {
+        server.child.kill('SIGTERM')
+      }
+    }
   }
 }
 

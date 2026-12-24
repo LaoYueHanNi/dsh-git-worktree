@@ -8,9 +8,9 @@ README 仅有两张早期截图（分支菜单），未覆盖提交图谱、推�
 
 ## Decision
 
-1. **确定性虚构仓库（`scripts/demo-repo.mjs`）**：在临时目录生成固定内容的虚构仓库 `acme-shop`（虚构作者 Mira Chen / Leo Alvarez / Sana Okafor、固定提交时间、`feature/` 与 `release/` 分支层级、合并提交、`↗1` / `↙1` / 裸 `↗` 三类上游标记、1 个已有 linked worktree）及本地 bare `origin.git`。
-2. **隔离 `DSH_HOME`（复用 `web` profile）**：`scripts/capture-readme-shots.mjs` 使用独立的 `DSH_HOME`（默认 `/tmp/dsh-gwt-shots-home`），直接对标准 `web` profile 执行 `link:` 安装并叠加页内目录选择器 overlay，不接触开发者真实的 `~/.dsh`。
-3. **单脚本 DPR 2 双语采集**：通过 Kimi WebBridge 驱动真实 `dsh web`（`1560×1180`、`DPR 2` 视口），自动完成引导弹窗关闭、工作区添加、中英文切换、各界面要素裁切（隐藏扩展视觉边框，零侧栏），一次生成 6 组共 12 张高清图（`<shot>.png` 与 `<shot>_zh.png`），支持 `--only`、`--lang`、`--no-build` 局部重拍。
+1. **确定性虚构仓库（`scripts/demo-repo.mjs`）**：在临时目录生成固定内容的虚构仓库 `acme-shop`（虚构作者 Mira Chen / Leo Alvarez / Sana Okafor、固定提交时间、`feature/` 与 `release/` 分支层级、合并提交、`v1.4.0` 附注标签、`↗1` / `↙1` / 裸 `↗` 三类上游标记、未合并与已合并两类 linked worktree）及本地 bare `origin.git`，并兼容 Windows 空设备与路径解析。
+2. **隔离 `DSH_HOME`（复用 `web` profile）**：`scripts/capture-readme-shots.mjs` 使用独立的 `DSH_HOME`（默认 `/tmp/dsh-gwt-shots-home`），直接对标准 `web` profile 执行 `link:` 安装并叠加页内目录选择器 overlay，不接触开发者真实的 `~/.dsh`；在 Windows 下通过 `.cmd` 与进程树终止确保隔离启动与清理。
+3. **单脚本 DPR 2 双语采集**：通过 Kimi WebBridge（支持 `--webbridge` / `KIMI_WEBBRIDGE_URL` 选择 Edge 或 Chrome 端口）驱动真实 `dsh web`（`1560×1180`、`DPR 2` 视口），自动完成引导弹窗关闭、工作区添加、预置分支星标收藏、中英文切换、各界面要素裁切（隐藏扩展视觉边框，零侧栏），一次生成 6 组共 12 张高清图（`<shot>.png` 与 `<shot>_zh.png`），支持 `--only`、`--lang`、`--no-build` 局部重拍。
 4. **文档与经验固化**：`README.md` 与 `README.zh.md` 分别引用对应语言的 6 张截图，旧 `gitworktree*.png` 删除，`screenshots.json` 更新为 hero 与核心图；整套流程固化为项目 skill `.agents/skills/readme-screenshot-refresh/SKILL.md`。
 
 ## Alternatives considered

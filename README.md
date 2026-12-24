@@ -33,7 +33,7 @@
 | **IDEA-Style Branch Picker** | `/` folder hierarchy, per-repo starred favorites pinned at top, local & remote groups, instant search, locate-current-branch, and colored `↗N` / `↙N` / `↗` / `!` tracking marks. |
 | **In-Place Commit Graph** | Expand the popup to browse single-branch or **All branches** history with inline HEAD/local/remote/tag ref badges, full-history server search, branch/worktree/tag creation, Cherry-Pick, Revert, Reset, Undo commit, and Send to chat. |
 | **One-Click Worktree Isolation** | Isolate sessions (and GitHub / GitLab / Gitea / Gitee PRs/MRs, including fork PRs) into `<repo>/.dsh/gitworktree/<branch>/`, with optional carry uncommitted changes and post-create setup command. |
-| **Safe Push, Update & Sync** | Compact push review dialog with tag options and explicit `force-with-lease`, fast-forward-only updates, and non-blocking floating progress cards. |
+| **Safe Push, Update & Conflicts** | Compact push review dialog with tag options and explicit `force-with-lease`, fast-forward-first updates with IDEA-style merge/rebase/`--autostash` recovery, split-pane conflict resolution & Agent handoff, and non-blocking floating progress cards. |
 | **Cross-Repo Worktree Manager** | Manage per-repo and legacy worktrees from **Settings → Plugins**, with merged badges, one-click **Clean up merged**, cascade branch delete (with 8s Undo restore), and merge-and-cleanup workflow. |
 
 ---
@@ -115,10 +115,10 @@ Existing worktree folders and plugin settings carry over untouched.
 
 ---
 
-### 3. Remote Sync, Fast-Forward Update, Push & Live Progress
+### 3. Remote Sync, Smart Update & Conflicts, Push & Live Progress
 
 - **Remote sync**: the last toolbar button fetches every remote and prunes stale tracking branches, refreshing the list in place without a terminal round-trip.
-- **Fast-forward branch update**: update the current branch to its upstream from the toolbar or row menu. Divergence, missing upstreams, or conflicting working-tree changes are refused with git's own message — the plugin never stashes or rewrites history on your behalf.
+- **Branch update, strategy recovery & split-pane conflicts**: updating from the toolbar or row menu runs a quiet fast-forward (`fetch` + `merge --ff-only`) by default. When branches diverge, uncommitted changes block the update, or a merge/rebase is already in progress, a compact IDEA-style recovery dialog opens with **Merge incoming changes**, **Rebase onto incoming changes**, **Hand off to Agent**, an `--autostash` option, and a collapsible `reset --hard` danger section. Conflicts preserve the Git state and open a split-pane list with per-file **Accept Yours / Accept Theirs**, **Abort**, **Complete Merge / Continue Rebase** once resolved, or one-click Agent handoff with a prefilled prompt in a fresh session for this workspace.
 - **Compact branch push**: right-click **Push** on any local or worktree row to preview local commits (independent scroll above a fixed footer) while verifying the remote in the background, without switching checkouts or committing working files. Supports tag options (**All** / **Follow commits**) and **Force push** with an explicit lease (`--force-with-lease`).
 - **Floating live progress card**: fetch, update, and push run under a non-blocking IDEA-style floating card showing remote, git stage, count, speed, and a `×` cancel button. Survives switching sessions; long transfers are no longer killed by 20s/120s timeouts (only 5 silent minutes abort them).
 
@@ -139,7 +139,7 @@ Existing worktree folders and plugin settings carry over untouched.
 
 ### 4. Worktree Isolation, Removal & Manager
 
-- **Worktree isolation, carry uncommitted changes & post-create setup**: in a blank session, right-click any branch row for **Create worktree** or **New branch and worktree** (or open **New worktree from branch…** in the sidebar with full `ArrowUp`/`ArrowDown`/`Enter` keyboard support). Isolates into `<repo>/.dsh/gitworktree/<branch>/` (locally ignored via `.git/info/exclude` so `git status` stays clean) and registers a real workspace. Optionally check **Carry uncommitted changes** (read-only copy to the new worktree without mutating the main checkout), auto-copy `.worktreeinclude` (or fallback) files, and run an optional global `postCreateCommand` (60s non-blocking timeout warning). Recreating the same branch reuses its existing worktree; once a session starts, the directory is locked and worktree creation verbs hide.
+- **Worktree isolation, carry uncommitted changes & post-create setup**: in a blank session, right-click any branch row for **Create worktree…** (optionally checking **Create a new branch from here** inside the flyout) or open **New worktree from branch…** in the sidebar with full `ArrowUp`/`ArrowDown`/`Enter` keyboard support. Isolates into `<repo>/.dsh/gitworktree/<branch>/` (locally ignored via `.git/info/exclude` so `git status` stays clean) and registers a real workspace. Optionally check **Carry uncommitted changes** (read-only copy to the new worktree without mutating the main checkout), auto-copy `.worktreeinclude` (or fallback) files, and run an optional global `postCreateCommand` (60s non-blocking timeout warning). Recreating the same branch reuses its existing worktree; once a session starts, the directory is locked and worktree creation verbs hide.
 - **Worktree quick hop**: the main checkout's blank-session menu groups live worktree branches under **Worktrees** (hover shows the path); **Go to this worktree** jumps straight into that directory for a fresh session.
 
 <p align="center">

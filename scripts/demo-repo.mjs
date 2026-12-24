@@ -12,8 +12,10 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 export const DEMO_ROOT_DEFAULT = '/tmp/dsh-gwt-demo'
+const NULL_DEV = process.platform === 'win32' ? 'NUL' : '/dev/null'
 
 const AUTHORS = {
   mira: ['Mira Chen', 'mira@acme.example'],
@@ -41,7 +43,7 @@ export function buildDemoRepo(rootArg = DEMO_ROOT_DEFAULT) {
         ...process.env,
         GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: date,
         GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email, GIT_COMMITTER_DATE: date,
-        GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
+        GIT_CONFIG_GLOBAL: NULL_DEV, GIT_CONFIG_SYSTEM: NULL_DEV,
       },
     })
   }
@@ -73,11 +75,12 @@ export function buildDemoRepo(rootArg = DEMO_ROOT_DEFAULT) {
   commit(repo, 'cart.ts', 'fix(cart): round totals half-up to 2 decimals', 'leo')
   git(repo, ['switch', 'main'])
   merge(repo, 'fix/cart-rounding', "Merge branch 'fix/cart-rounding'", 'mira')
+  git(repo, ['tag', '-a', 'v1.4.0', '-m', 'Release 1.4.0'], 'mira')
   commit(repo, 'i18n.ts', 'feat(i18n): add zh-CN storefront copy', 'sana')
 
   git(repo, ['branch', 'release/1.4'], 'mira')
+  git(repo, ['branch', 'release/1.5', 'feature/checkout-flow'], 'mira')
   commit(repo, 'orders.ts', 'feat(orders): order history page', 'mira')
-  git(repo, ['branch', 'release/1.5'], 'mira')
   git(repo, ['branch', 'hotfix/payment-timeout', 'release/1.4'], 'leo')
   git(repo, ['switch', 'hotfix/payment-timeout'], 'leo')
   commit(repo, 'payment.ts', 'fix(payment): raise gateway timeout to 15s', 'leo')
@@ -90,6 +93,7 @@ export function buildDemoRepo(rootArg = DEMO_ROOT_DEFAULT) {
   commit(repo, 'suggest.ts', 'feat(search): highlight matched terms', 'leo')
   git(repo, ['switch', 'main'])
   git(repo, ['push', '-u', 'origin', '--all'])
+  git(repo, ['push', 'origin', '--tags'])
 
   // Remote-only branches (another clone pushes them).
   const other = join(root, 'other-clone')
@@ -115,13 +119,16 @@ export function buildDemoRepo(rootArg = DEMO_ROOT_DEFAULT) {
   commit(repo, 'coupon.ts', 'feat(coupon): percentage and fixed discounts', 'leo')
   git(repo, ['switch', 'main'])
 
-  // One existing linked worktree (shows up under "Worktrees").
+  // Existing linked worktrees: one unmerged (ahead of main) and one merged
+  // (already merged into main so Worktree Manager shows the "Merged" badge &
+  // "Clean up merged" action).
   mkdirSync(join(repo, '.dsh', 'gitworktree'), { recursive: true })
   git(repo, ['worktree', 'add', join(repo, '.dsh', 'gitworktree', 'feature-search-suggest'), 'feature/search-suggest'])
+  git(repo, ['worktree', 'add', join(repo, '.dsh', 'gitworktree', 'fix-cart-rounding'), 'fix/cart-rounding'])
   writeFileSync(join(repo, '.git', 'info', 'exclude'), '.dsh/gitworktree/\n', { flag: 'a' })
   return repo
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   console.log(buildDemoRepo(process.argv[2]))
 }
