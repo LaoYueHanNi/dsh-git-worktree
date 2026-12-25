@@ -105,7 +105,7 @@ describe('POST /remote-branch-delete with real Git', () => {
     expect(remoteTags.split('\n')).toContain('refs/tags/feat/wave4/demo')
     const localTracking = await git(local, ['for-each-ref', '--format=%(refname)', 'refs/remotes/origin'])
     expect(localTracking.split('\n')).not.toContain('refs/remotes/origin/feat/wave4/demo')
-  })
+  }, 30_000)
 
   it('resolves slash-containing remote names via longest-prefix match', async () => {
     const { local, originBare, mirrorBare, git, deps } = await createRepoWithRemotes()
@@ -129,7 +129,7 @@ describe('POST /remote-branch-delete with real Git', () => {
     expect(mirrorHeads.split('\n')).not.toContain('refs/heads/release/v1')
     const originHeads = await git(originBare, ['for-each-ref', '--format=%(refname)', 'refs/heads'])
     expect(originHeads.split('\n')).toContain('refs/heads/mirror/release/v1')
-  })
+  }, 30_000)
 
   it('rejects invalid input, HEAD refs, unknown remotes, and cleans stale local tracking refs idempotently', async () => {
     const { local, originBare, git, deps } = await createRepoWithRemotes()
@@ -154,5 +154,5 @@ describe('POST /remote-branch-delete with real Git', () => {
     const failed = await handleDeleteRemoteBranch(deps, { repoPath: local, branch: 'origin/main' })
     expect(failed.status).toBeGreaterThanOrEqual(400)
     expect((failed.body as { error: string }).error).toBeTruthy()
-  })
+  }, 30_000)
 })

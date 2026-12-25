@@ -161,7 +161,7 @@ describe('Wave 3 PR/MR extended providers (Gitea, Forgejo, Gitee), SSH aliases, 
     expect(res.status).toBe(200)
     expect(fetchChecks).toHaveBeenCalledTimes(1)
     expect(res.body).toMatchObject({
-      existingWorktreePath: '/repo/.dsh/gitworktree/github-pr-7',
+      existingWorktreePath: join('/repo', '.dsh', 'gitworktree', 'github-pr-7'),
       meta: { title: 'Fix checkout totals', state: 'merged' },
     })
   })

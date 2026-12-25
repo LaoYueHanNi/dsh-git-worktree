@@ -300,7 +300,7 @@ describe('update recovery & conflict handling with real Git repositories', () =>
     const badStrategy = await handleUpdate(deps, { repoPath: local, strategy: 'invalid' })
     expect(badStrategy.status).toBe(400)
 
-    const badOp = await handleUpdateAbort(deps, { repoPath: local, operation: 'cherry-pick' })
+    const badOp = await handleUpdateAbort(deps, { repoPath: local, operation: 'invalid-op' })
     expect(badOp.status).toBe(400)
 
     const nothingToAbort = await handleUpdateAbort(deps, { repoPath: local })

@@ -366,7 +366,7 @@ export function PushDialog({ repoPath, repoName, branch, branchInfo, busy, resum
           onSelect={() => { void submit(true) }} anchor={<div className={css.split}>
             <button type="button" className={css.push} data-modal-autofocus disabled={!canPush || nothingToPush}
               {...pushTitle === undefined ? {} : { title: pushTitle }}
-              onClick={() => { void submit(false) }}>{t(disabled ? 'pushBusy' : 'ctxPush')}</button>
+              onClick={() => { void submit(false) }}>{t(disabled ? 'pushBusy' : 'pushTitle')}</button>
             <button type="button" className={css.splitArrow} disabled={!canPush} aria-label={t('pushOptions')} aria-haspopup="menu" aria-expanded={menu === 'push'}
               onClick={() => { setMenu(menu === 'push' ? null : 'push') }}><Chevron /></button>
           </div>} />

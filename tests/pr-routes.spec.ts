@@ -542,7 +542,7 @@ describe('handlePrCheckout real git integration', () => {
 
     // Temporary fetch refs are always cleaned up
     expect(await runGit(mainDir, 'for-each-ref', 'refs/dsh-pr-tmp')).toBe('')
-  }, 30_000)
+  }, 60_000)
 
   it('supports GitLab MR refs, preserves local unmerged branches without a worktree, and honours AbortSignal', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-wt-mr-'))

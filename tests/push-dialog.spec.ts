@@ -154,6 +154,7 @@ describe('push review dialog', () => {
     expect(JSON.stringify(output)).toContain('pushCommitCount.other:3')
     expect(JSON.stringify(output)).not.toContain('pushCommitCount.other:2')
     expect(push(output).disabled).toBe(false)
+    expect(push(output).children).toBe('pushTitle:')
     expect(push(output).title).toBeUndefined()
   })
 
