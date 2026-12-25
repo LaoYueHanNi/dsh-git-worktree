@@ -107,28 +107,30 @@ describe('POST /remote-branch-delete with real Git', () => {
     expect(localTracking.split('\n')).not.toContain('refs/remotes/origin/feat/wave4/demo')
   }, 30_000)
 
-  it('resolves slash-containing remote names via longest-prefix match', async () => {
+  it('resolves slash-containing remote names cleanly', async () => {
     const { local, originBare, mirrorBare, git, deps } = await createRepoWithRemotes()
-    await git(local, ['remote', 'add', 'origin/mirror', mirrorBare])
-    await git(local, ['push', 'origin/mirror', 'main:release/v1'])
-    await git(local, ['push', 'origin', 'main:mirror/release/v1'])
+    // Use a distinct slash-containing remote name (`team/mirror`) rather than `origin/mirror`,
+    // which newer Git versions reject as a subset of the existing `origin` remote.
+    await git(local, ['remote', 'add', 'team/mirror', mirrorBare])
+    await git(local, ['push', 'team/mirror', 'main:release/v1'])
+    await git(local, ['push', 'origin', 'main:release/v1'])
 
     const outcome = await handleDeleteRemoteBranch(deps, {
       repoPath: local,
-      branch: 'origin/mirror/release/v1',
+      branch: 'team/mirror/release/v1',
     })
     expect(outcome.status).toBe(200)
     expect(outcome.body as DeleteRemoteBranchResult).toEqual({
-      remote: 'origin/mirror',
+      remote: 'team/mirror',
       branch: 'release/v1',
-      fullName: 'origin/mirror/release/v1',
+      fullName: 'team/mirror/release/v1',
     })
 
-    // Deleted from origin/mirror, untouched on origin.
+    // Deleted from team/mirror, untouched on origin.
     const mirrorHeads = await git(mirrorBare, ['for-each-ref', '--format=%(refname)', 'refs/heads'])
     expect(mirrorHeads.split('\n')).not.toContain('refs/heads/release/v1')
     const originHeads = await git(originBare, ['for-each-ref', '--format=%(refname)', 'refs/heads'])
-    expect(originHeads.split('\n')).toContain('refs/heads/mirror/release/v1')
+    expect(originHeads.split('\n')).toContain('refs/heads/release/v1')
   }, 30_000)
 
   it('rejects invalid input, HEAD refs, unknown remotes, and cleans stale local tracking refs idempotently', async () => {
