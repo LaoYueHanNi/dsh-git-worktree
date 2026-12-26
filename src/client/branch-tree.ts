@@ -76,6 +76,26 @@ export interface BranchGroups {
   remoteNameMap: ReadonlyMap<string, string>
 }
 
+/**
+ * Whether a branch entry in the picker has a live remote base that can be
+ * fetched before creating a worktree: either a remote-tracking branch itself,
+ * or a local branch with a configured non-gone upstream.
+ */
+export function branchHasRemoteBase(
+  branches: readonly {
+    readonly name: string
+    readonly kind: 'local' | 'remote'
+    readonly upstream?: string
+    readonly upstreamGone?: true
+  }[],
+  branch: string,
+): boolean {
+  const entry = branches.find(b => b.name === branch)
+  if (entry === undefined) return false
+  if (entry.kind === 'remote') return true
+  return entry.upstream !== undefined && entry.upstream.trim() !== '' && entry.upstreamGone !== true
+}
+
 /** Segment order: natural (so `v2` precedes `v10`) and case-blind. */
 export const segCmp = (a: string, b: string): number =>
   a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })

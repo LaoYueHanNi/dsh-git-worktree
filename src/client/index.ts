@@ -59,7 +59,8 @@ import { fetchDeferredWorktree, requestArmDeferredWorktree, requestDeferredWorkt
 import { en, zh, type GitWorktreeKey } from './locales.ts'
 import { WorktreeToastHost } from './ToastHost.tsx'
 import { emitToast } from './toast-bus.ts'
-import { sendReferenceToChat } from './composer-insert.ts'
+import { composerDraftCarry } from './composer-draft.ts'
+import { readComposerDraft, sendReferenceToChat } from './composer-insert.ts'
 import { collectWorkspaceDirectoryPaths, collectWorktreeOwnership, findReusableBlankSessionInWorktree, hasForgeManagedWorktree, resolveEffectiveSessionPath, selectSessionDirectory, type EnvironmentViewLike, type SessionListSnapshotLike, type SessionsDirectorySourceLike } from './session-directory.ts'
 import { createWorkspaceGitCache, type SnapshotObservable } from './workspace-git-cache.ts'
 import { pathKey, planPrune, runAutoPrune } from './worktree-prune.ts'
@@ -382,20 +383,68 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     return undefined
   }
 
+  const captureBlankSessionDraft = (): string | undefined => {
+    const sessionsSnap = ctx.sessions.list.getSnapshot() as SessionListSnapshotLike
+    const activeMain = Object.entries(sessionsSnap.byId).find(
+      ([, summary]) => (summary?.retainedBy?.mainView ?? 0) > 0,
+    )
+    if (activeMain === undefined) return undefined
+    const [, summary] = activeMain
+    if (summary?.blank !== true || summary.origin === 'subagent') return undefined
+    const draft = readComposerDraft()
+    return draft.trim() === '' ? undefined : draft
+  }
+
+  const tryInitSessionDraftKeep = (sessionId: SessionId, prompt: string): boolean => {
+    const sessionsApi = ctx.sessions as typeof ctx.sessions & {
+      binding?: (id: SessionId) => unknown
+    }
+    const binding = sessionsApi.binding?.(sessionId)
+    const conversation = (ctx as unknown as {
+      get?: (name: string) => {
+        input?: {
+          requestDraftInitialization?: (
+            target: unknown,
+            opts: { readonly prompt?: string; readonly whenDraftExists?: 'replace' | 'append' | 'keep' },
+          ) => 'applied' | 'preserved' | 'blocked'
+        }
+      } | undefined
+    }).get?.('conversation')
+    if (binding !== undefined && typeof conversation?.input?.requestDraftInitialization === 'function') {
+      const outcome = conversation.input.requestDraftInitialization(binding, { prompt, whenDraftExists: 'keep' })
+      return outcome === 'applied' || outcome === 'preserved'
+    }
+    return false
+  }
+
   const adoptWorktree = async (path: string, options?: AdoptWorktreeOptions): Promise<void> => {
     const workspacesSnapshot = ctx.workspaces.list.getSnapshot()
     const targetKey = pathKey(path)
     const trackUrl = options?.trackPrUrl ?? null
+    const rawDraft = options?.initialDraft
+    const initialDraft = rawDraft !== undefined && rawDraft.trim() !== '' ? rawDraft : undefined
     const forgeTrack = forgePanelTrack
     const uiWs = ctx.uiWorkspace as typeof ctx.uiWorkspace & {
       connectWorkspace?: (workspaceId: WorkspaceId) => Promise<SessionId>
       openSession?: (sessionId: SessionId) => void
+      startSession?: (
+        workspaceId?: WorkspaceId,
+        opts?: { readonly prompt?: string; readonly whenDraftExists?: 'replace' | 'append' | 'keep' },
+      ) => void
     }
     const bindPrIfRequested = (sessionId: SessionId): void => {
       if (trackUrl !== null && forgeTrack !== undefined) {
         // Best-effort PR binding: failure must not roll back the opened isolated worktree session.
         void forgeTrack(sessionId, trackUrl).catch(() => {})
       }
+    }
+    const deliverDraftToSession = (sessionId: SessionId, targetPath: string): void => {
+      if (initialDraft === undefined) return
+      if (tryInitSessionDraftKeep(sessionId, initialDraft)) {
+        composerDraftCarry.clear()
+        return
+      }
+      composerDraftCarry.stage(initialDraft, { targetPath, targetSessionId: sessionId as string })
     }
     const openWorkspace = async (workspaceId: WorkspaceId): Promise<void> => {
       if (
@@ -407,6 +456,16 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
         const sessionId = await uiWs.connectWorkspace(workspaceId)
         uiWs.openSession(sessionId)
         bindPrIfRequested(sessionId)
+        deliverDraftToSession(sessionId, path)
+        return
+      }
+      if (initialDraft !== undefined) {
+        // Stage a TTL-guarded DOM fallback alongside native startSession(opts)
+        // so both newer hosts (which honour `prompt` + `whenDraftExists: 'keep'`)
+        // and legacy hosts (which ignore the second argument) carry the draft
+        // without ever overwriting or duplicating existing content.
+        composerDraftCarry.stage(initialDraft, { targetPath: path })
+        uiWs.startSession?.(workspaceId, { prompt: initialDraft, whenDraftExists: 'keep' })
         return
       }
       ctx.uiWorkspace.startSession(workspaceId)
@@ -439,6 +498,9 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
 
       if (options?.reuseBlankSessionId !== undefined && options.reuseBlankSessionId.length > 0) {
         const blankId = options.reuseBlankSessionId as SessionId
+        // In-place directory switch stays on the exact same blank session, so
+        // its composer draft remains untouched in place.
+        composerDraftCarry.clear()
         // Withdraw any pending official or plugin deferred worktree request on
         // this reused blank session so sending the first message never creates
         // another worktree inside the directory we are switching into.
@@ -474,6 +536,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
               await clearPendingWorktreeRequests(reusableBlank)
               uiWs.openSession(reusableId)
               bindPrIfRequested(reusableId)
+              deliverDraftToSession(reusableId, path)
               void gitCache.refresh([path])
               return
             }
@@ -485,6 +548,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
           if (!moved.ok) throw new Error(moved.error)
           uiWs.openSession(newSessionId)
           bindPrIfRequested(newSessionId)
+          deliverDraftToSession(newSessionId, path)
           void sessionsApi.refreshProjections?.(newSessionId).catch(() => {})
           void gitCache.refresh([path])
           return
@@ -503,6 +567,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     const uiWs = ctx.uiWorkspace as typeof ctx.uiWorkspace & {
       openSession?: (sessionId: SessionId) => void
     }
+    const rawDraft = options?.initialDraft
+    const initialDraft = rawDraft !== undefined && rawDraft.trim() !== '' ? rawDraft : undefined
     const armSlot = async (targetSessionId: string): Promise<void> => {
       cancelOfficialWorktree(targetSessionId as SessionId)
       const armed = await requestArmDeferredWorktree({
@@ -512,6 +578,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
         cutout: spec.cutout,
         ...(spec.name === undefined ? {} : { name: spec.name }),
         ...(spec.random === undefined ? {} : { random: spec.random }),
+        ...(spec.carryChanges === true ? { carryChanges: true } : {}),
+        ...(spec.fetchBase === true ? { fetchBase: true } : {}),
         ...(spec.pr === undefined ? {} : { pr: spec.pr }),
       })
       if (!armed.ok) throw new Error(armed.error)
@@ -574,6 +642,13 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     const newSessionId = await sessionsApi.create({ workspaceId: parentWorkspace.workspaceId })
     await armSlot(newSessionId as string)
     uiWs.openSession(newSessionId)
+    if (initialDraft !== undefined) {
+      if (tryInitSessionDraftKeep(newSessionId, initialDraft)) {
+        composerDraftCarry.clear()
+      } else {
+        composerDraftCarry.stage(initialDraft, { targetPath: repoRoot, targetSessionId: newSessionId as string })
+      }
+    }
   }
 
   const openSessionWithPrompt = async (
@@ -1009,6 +1084,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
         dirty: result.dirty,
         ahead: result.ahead,
         ...(result.merged === undefined ? {} : { merged: result.merged }),
+        ...(result.inProgressOp === undefined ? {} : { inProgressOp: result.inProgressOp }),
+        ...(result.conflicted === true ? { conflicted: true as const } : {}),
       }
     },
     workspaces: () => ctx.workspaces.list.getSnapshot().items.map(workspace => ({
@@ -1068,6 +1145,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
         adoptWorktree: chip.adoptWorktree,
         isSwitchSessionDirectory: chip.isSwitchSessionDirectory,
         armDeferredWorktree: chip.armDeferredWorktree,
+        captureBlankSessionDraft,
         currentSessionPath: () => {
           const sessionsSnap = ctx.sessions.list.getSnapshot() as SessionListSnapshotLike
           const mainId = Object.entries(sessionsSnap.byId).find(

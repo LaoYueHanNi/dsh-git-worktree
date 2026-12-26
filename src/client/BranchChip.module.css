@@ -259,6 +259,165 @@
   font-weight: 400;
 }
 
+.mergePendingBadge {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: var(--dsw-radius-xs, 4px);
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.mergeWarnBanner {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 0;
+  padding: 7px 9px;
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, transparent);
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent);
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+
+.mergeDotWarnAmber {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 5px;
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.mergeSectionLabel {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.mergeStrategyGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mergeStrategyRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-1);
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.mergeStrategyRowSelected {
+  border-color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 8%, transparent);
+}
+
+.mergeStrategyRowDisabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.mergeStrategyRow input[type='radio'] {
+  margin: 3px 0 0;
+  flex-shrink: 0;
+  accent-color: var(--dsw-alias-state-business-primary);
+}
+
+.mergeStrategyContent {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.mergeStrategyHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mergeStrategyTitle {
+  font-size: 12.5px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.mergeStrategyFlag {
+  padding: 0 5px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.mergeStrategyDiverged {
+  padding: 0 5px;
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, transparent);
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);
+  color: var(--dsw-alias-state-warn-primary);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.mergeStrategyDesc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.mergeSquashField {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mergeSquashTextarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 76px;
+  padding: 7px 9px;
+  border: 0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l4));
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 17px;
+  resize: vertical;
+}
+
+.mergeSquashTextarea:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -1px;
+}
+
+.mergeSquashTextarea::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .mergeDangerButton {
   color: var(--dsw-alias-state-error-primary);
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 42%, transparent);
@@ -613,6 +772,15 @@
   white-space: nowrap;
 }
 
+.menuRowRunningDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 22%, transparent);
+}
+
 .menuRowArrow {
   display: inline-flex;
   align-items: center;
@@ -700,6 +868,81 @@
   line-height: 20px;
   color: var(--dsw-alias-label-secondary);
   text-align: center;
+}
+
+.menuEmptyRepo {
+  margin: 4px 6px 6px;
+  padding: 10px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-1, rgba(255, 255, 255, 0.04));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.menuEmptyRepoText {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.menuEmptyRepoConfirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.menuEmptyRepoNote {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.menuEmptyRepoActions {
+  display: flex;
+  gap: 6px;
+}
+
+.menuEmptyRepoTriggerBtn,
+.menuEmptyRepoCancelBtn,
+.menuEmptyRepoConfirmBtn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-sm, 8px);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.menuEmptyRepoTriggerBtn,
+.menuEmptyRepoConfirmBtn {
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-link);
+}
+
+.menuEmptyRepoCancelBtn {
+  flex: 1 1 0;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  background: transparent;
+  color: inherit;
+}
+
+.menuEmptyRepoConfirmBtn {
+  flex: 1 1 0;
+}
+
+.menuEmptyRepoTriggerBtn:disabled,
+.menuEmptyRepoCancelBtn:disabled,
+.menuEmptyRepoConfirmBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .menuSearchWrap {

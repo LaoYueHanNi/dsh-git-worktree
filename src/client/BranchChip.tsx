@@ -71,10 +71,11 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 // Type-only: merges SessionStandardProps / GlobalStandardProps (`sessionId`,
 // `useSessions`) into the input-left runtime kit.
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
-import { branchNameIssue, localBranchName } from '../normalize.ts'
-import type { BranchEntry, BranchIntegrateMode, CheckoutFailureDetails, CommitResetMode, HistoryCommit, PushBody, RepoStatus, UpdateConflictSide, UpdateFailureDetails, UpdateInProgressOp, UpdateStrategy, WorktreeEntry } from '../wire.ts'
-import { fetchStatus, requestCherryPickCommit, requestCreateBranch, requestCreateTag, requestDeleteBranch, requestDeleteRemoteBranch, requestFetch, requestInspectWorktree, requestIntegrateBranch, requestMergeCleanupWorktree, requestPush, requestRenameBranch, requestResetCommit, requestRestoreBranch, requestRevertCommit, requestSwitch, requestUpdate, requestUpdateAbort, requestUpdateContinue, requestUpdateResolve, requestWorktree, requestWorktreeCutout } from './api.ts'
-import { sendReferenceToChat } from './composer-insert.ts'
+import { branchNameIssue, buildDefaultSquashMessage, localBranchName } from '../normalize.ts'
+import type { BranchEntry, BranchIntegrateMode, CheckoutFailureDetails, CommitResetMode, HistoryCommit, MergeCleanupStrategy, PushBody, RepoStatus, UpdateConflictSide, UpdateFailureDetails, UpdateInProgressOp, UpdateStrategy, WorktreeEntry } from '../wire.ts'
+import { fetchStatus, requestCherryPickCommit, requestCreateBranch, requestCreateTag, requestDeleteBranch, requestDeleteRemoteBranch, requestFetch, requestInitialCommit, requestInspectWorktree, requestIntegrateBranch, requestMergeCleanupWorktree, requestPush, requestRenameBranch, requestResetCommit, requestRestoreBranch, requestRevertCommit, requestSwitch, requestUpdate, requestUpdateAbort, requestUpdateContinue, requestUpdateResolve, requestWorktree, requestWorktreeCutout } from './api.ts'
+import { composerDraftCarry, deliverPendingDraftToComposer } from './composer-draft.ts'
+import { readComposerDraft, sendReferenceToChat } from './composer-insert.ts'
 import { removeFavoriteBranch, renameFavoriteBranch } from './favorite-branches.ts'
 import { classifyPushFailure, gitOutput } from './push-error.ts'
 import { selectSessionDirectory } from './session-directory.ts'
@@ -86,7 +87,7 @@ import { SmartCheckoutModal } from './SmartCheckoutModal.tsx'
 import { UpdateSyncModal } from './UpdateSyncModal.tsx'
 import { forgetAuthors } from './author-cache.ts'
 import { BranchMenu, PopConfirmBody, type BranchConfirmFly, type BranchRow } from './BranchMenu.tsx'
-import { branchFactsStamp, repoHasRemotes } from './branch-tree.ts'
+import { branchFactsStamp, branchHasRemoteBase, repoHasRemotes } from './branch-tree.ts'
 import type { BranchChipInjected } from './slots.ts'
 import { cancelSyncJob, findSyncJob, recordPushFailure, runSyncJob, subscribeSyncJobs, takePushFailure, type PushFailure, type SyncJob } from './sync-job.ts'
 import { openCheckoutPr } from './action-bus.ts'
@@ -168,6 +169,8 @@ interface ConfirmState {
   ahead?: number
   /** Optional carry uncommitted changes flag for worktree creation dialogs. */
   carryChanges?: boolean
+  /** Optional single-branch remote fetch before creating the worktree. */
+  fetchBase?: boolean
 }
 
 /** Secondary confirmation modal opened after removing a worktree whose local branch is unmerged. */
@@ -179,14 +182,58 @@ interface ForceBranchConfirmState {
   error: string | null
 }
 
-/** Confirmation modal state for fast-forward merge & cleanup of a linked worktree. */
+const MERGE_CLEANUP_STRATEGY_KEY = 'dsh.gitWorktree.mergeCleanupStrategy'
+const VALID_MERGE_CLEANUP_STRATEGIES = new Set<MergeCleanupStrategy>(['ff-only', 'merge', 'squash'])
+
+function getBrowserLocalStorage(): Storage | undefined {
+  try {
+    if (typeof window === 'undefined') return undefined
+    const storage = window.localStorage
+    return typeof storage?.getItem === 'function' && typeof storage?.setItem === 'function' ? storage : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readSavedMergeCleanupStrategy(): MergeCleanupStrategy | undefined {
+  try {
+    const raw = getBrowserLocalStorage()?.getItem(MERGE_CLEANUP_STRATEGY_KEY)
+    if (raw === null || raw === undefined) return undefined
+    return VALID_MERGE_CLEANUP_STRATEGIES.has(raw as MergeCleanupStrategy)
+      ? (raw as MergeCleanupStrategy)
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function saveMergeCleanupStrategy(strategy: MergeCleanupStrategy): void {
+  try {
+    getBrowserLocalStorage()?.setItem(MERGE_CLEANUP_STRATEGY_KEY, strategy)
+  } catch {
+    // Ignore storage quota or private-browsing restrictions.
+  }
+}
+
+/** Confirmation modal state for merge & cleanup of a linked worktree. */
 interface MergeCleanupState {
   repoPath: string
   repoRoot: string
   targetBranch: string
   path: string
   branch: string
-  inspect: { dirty: number; ahead?: number } | null | undefined
+  strategy: MergeCleanupStrategy
+  userSelectedStrategy: boolean
+  diverged: boolean
+  commitMessage: string
+  commitMessageEdited: boolean
+  inspect: {
+    dirty: number
+    ahead?: number
+    canFastForward?: boolean
+    pendingCommits?: string[]
+    pendingCommitCount?: number
+  } | null | undefined
   inspectError: string | null
   busy: boolean
   error: string | null
@@ -602,6 +649,15 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     reopen()
     return subscribeSyncJobs(reopen)
   }, [cwd])
+
+  useEffect(() => {
+    // Carry a staged blank-session draft into the newly opened destination
+    // blank session once its composer is mounted and empty.
+    if (!session.blank || cwd === undefined) return
+    const pending = composerDraftCarry.consume({ sessionId, cwd })
+    if (pending === null) return
+    return deliverPendingDraftToComposer(pending.text)
+  }, [cwd, session.blank, sessionId])
 
   useEffect(() => {
     // The session started: the environment is fixed now, so a dialog staged
@@ -1220,6 +1276,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     const repoRoot = repo.facts?.repoRoot ?? repoPath
     const targetBranch = repo.facts?.currentBranch
     if (repoPath === undefined || repoRoot === undefined || targetBranch === undefined) return
+    const initialStrategy = readSavedMergeCleanupStrategy() ?? 'ff-only'
     setConfirm(null)
     setMenuOpen(false)
     setMergeCleanup({
@@ -1228,18 +1285,45 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
       targetBranch,
       path,
       branch,
+      strategy: initialStrategy,
+      userSelectedStrategy: false,
+      diverged: false,
+      commitMessage: buildDefaultSquashMessage(branch, []),
+      commitMessageEdited: false,
       inspect: undefined,
       inspectError: null,
       busy: false,
       error: null,
     })
-    void requestInspectWorktree(path).then(
+    void requestInspectWorktree(path, { includeMergePreview: true, targetPath: repoPath }).then(
       (result) => {
-        setMergeCleanup(cur => cur !== null && cur.path === path && mergePathRef.current === path
-          ? (result.ok
-              ? { ...cur, inspect: { dirty: result.dirty, ...(result.ahead === undefined ? {} : { ahead: result.ahead }) }, inspectError: null }
-              : { ...cur, inspect: null, inspectError: result.error })
-          : cur)
+        setMergeCleanup(cur => {
+          if (cur === null || cur.path !== path || mergePathRef.current !== path) return cur
+          if (!result.ok) {
+            return { ...cur, inspect: null, inspectError: result.error }
+          }
+          const isDiverged = result.canFastForward === false
+          const nextStrategy = isDiverged && !cur.userSelectedStrategy && cur.strategy === 'ff-only'
+            ? 'merge'
+            : cur.strategy
+          const nextCommitMessage = !cur.commitMessageEdited && result.pendingCommits !== undefined
+            ? buildDefaultSquashMessage(branch, result.pendingCommits, result.pendingCommitCount)
+            : cur.commitMessage
+          return {
+            ...cur,
+            strategy: nextStrategy,
+            diverged: cur.diverged || isDiverged,
+            commitMessage: nextCommitMessage,
+            inspect: {
+              dirty: result.dirty,
+              ...(result.ahead === undefined ? {} : { ahead: result.ahead }),
+              ...(result.canFastForward === undefined ? {} : { canFastForward: result.canFastForward }),
+              ...(result.pendingCommits === undefined ? {} : { pendingCommits: result.pendingCommits }),
+              ...(result.pendingCommitCount === undefined ? {} : { pendingCommitCount: result.pendingCommitCount }),
+            },
+            inspectError: null,
+          }
+        })
       },
       (cause: unknown) => {
         setMergeCleanup(cur => cur !== null && cur.path === path && mergePathRef.current === path
@@ -1249,26 +1333,52 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     )
   }, [cwd, repo.facts?.currentBranch, repo.facts?.repoRoot])
 
+  const selectMergeCleanupStrategy = useCallback((next: MergeCleanupStrategy): void => {
+    saveMergeCleanupStrategy(next)
+    setMergeCleanup(cur => cur === null ? null : {
+      ...cur,
+      strategy: next,
+      userSelectedStrategy: true,
+      error: null,
+    })
+  }, [])
+
   const doMergeCleanup = useCallback(async (): Promise<void> => {
     const state = mergeCleanup
     if (state === null || state.busy || blocked()) return
     busyRef.current = true
     setBusy(true)
     setMergeCleanup({ ...state, busy: true, error: null })
-    const res = await requestMergeCleanupWorktree(state.repoPath, state.path, state.branch)
+    const res = await requestMergeCleanupWorktree(state.repoPath, state.path, state.branch, {
+      strategy: state.strategy,
+      ...(state.strategy === 'squash' && state.commitMessage.trim() !== ''
+        ? { commitMessage: state.commitMessage.trim() }
+        : {}),
+    })
     if (!res.ok) {
       busyRef.current = false
       setBusy(false)
+      if (res.update !== undefined && res.update.kind !== 'no_upstream') {
+        setMergeCleanup(null)
+        setUpdateRecovery({ details: res.update, error: null, busy: false })
+        await refresh()
+        noteBranchSync()
+        return
+      }
       let message = res.error
+      let markDiverged = false
       if (res.code === 'worktree_dirty') {
         const dirtyCount = typeof res.params?.dirty === 'number' ? res.params.dirty : (state.inspect?.dirty ?? 1)
         message = t('mergeCleanup.dirtyBlocked', { n: dirtyCount })
       } else if (res.code === 'not_fast_forward') {
+        markDiverged = true
         message = t('mergeCleanup.notFastForward', { branch: state.branch })
       } else if (res.code === 'main_dirty') {
         message = t('mergeCleanup.mainDirty')
       }
-      setMergeCleanup(cur => cur !== null && cur.path === state.path ? { ...cur, busy: false, error: message } : cur)
+      setMergeCleanup(cur => cur !== null && cur.path === state.path
+        ? { ...cur, busy: false, diverged: cur.diverged || markDiverged, error: message }
+        : cur)
       return
     }
     try {
@@ -1294,8 +1404,14 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
       }))
       return
     }
+    const effectiveStrategy = res.strategy ?? state.strategy
+    const doneKey = effectiveStrategy === 'merge'
+      ? 'mergeCleanup.doneMerge'
+      : effectiveStrategy === 'squash'
+        ? 'mergeCleanup.doneSquash'
+        : 'mergeCleanup.done'
     pushToast(
-      t('mergeCleanup.done', { branch: res.branch, target: res.targetBranch }),
+      t(doneKey, { branch: res.branch, target: res.targetBranch }),
       'success',
       res.branchOid === undefined
         ? undefined
@@ -1647,10 +1763,31 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
     return Promise.resolve(undefined)
   }, [blocked, cwd, noteBranchSync, pushToast, refresh, t])
 
-  const adoptOptions = useCallback(() => ({
+  const adoptOptions = useCallback((initialDraft?: string) => ({
     ...(session.blank && repo.facts?.main === true ? { reuseBlankSessionId: sessionId } : {}),
     ...(repo.facts?.repoRoot === undefined ? {} : { repoRoot: repo.facts.repoRoot }),
+    ...(initialDraft !== undefined && initialDraft.trim() !== '' ? { initialDraft } : {}),
   }), [repo.facts?.main, repo.facts?.repoRoot, session.blank, sessionId])
+
+  /** Create an explicit empty initial commit in an unborn (0-commit) repo,
+   * then refresh repository facts so branches and worktree creation unlock. */
+  const doInitialCommit = useCallback(async (): Promise<string | undefined> => {
+    if (blocked()) return undefined
+    if (cwd === undefined) return 'no session directory'
+    busyRef.current = true
+    setBusy(true)
+    const result = await requestInitialCommit(cwd)
+    busyRef.current = false
+    setBusy(false)
+    if (!result.ok) {
+      showError(result.error)
+      return result.error
+    }
+    await refresh()
+    noteBranchSync()
+    pushToast(t('emptyRepoInitDone'), 'success')
+    return undefined
+  }, [blocked, cwd, noteBranchSync, pushToast, refresh, showError, t])
 
   /** Worktree-group flow: hop the session into the EXISTING worktree
    * directory. No git action, no confirm — the row menu's hop IS the jump
@@ -1676,9 +1813,12 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
    * worktrees are armed lazily until the first user message arrives while
    * existing worktrees still switch immediately; in standalone-workspace mode,
    * POST /worktree runs immediately and opens the workspace. */
-  const doWorktree = useCallback((branch: string, cutout: boolean, name?: string, carryChanges = false) => runGuarded(async () => {
+  const doWorktree = useCallback((branch: string, cutout: boolean, name?: string, carryChanges = false, fetchBase = false) => runGuarded(async () => {
     if (cwd === undefined) return 'no session directory'
     const customName = name?.trim()
+    const rawDraft = session.blank ? readComposerDraft() : ''
+    const initialDraft = rawDraft.trim() === '' ? undefined : rawDraft
+    const shouldFetchBase = fetchBase && repo.facts !== null && branchHasRemoteBase(repo.facts.branches, branch)
     if (isSwitchSessionDirectory?.() === true && armDeferredWorktree !== undefined) {
       const targetBranch = repo.facts?.branches.find(entry => entry.name === branch)?.kind === 'remote'
         ? localBranchName(branch)
@@ -1688,7 +1828,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
         : repo.facts?.worktrees.find(w => !w.main && w.branch === targetBranch)
       if (existing !== undefined) {
         try {
-          await adoptWorktree(existing.path, adoptOptions())
+          await adoptWorktree(existing.path, adoptOptions(initialDraft))
           return undefined
         } catch (cause) {
           return cause instanceof Error ? cause.message : String(cause)
@@ -1702,20 +1842,26 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
           ...(customName !== undefined && customName !== '' ? { name: customName } : {}),
           ...(cutout && (customName === undefined || customName === '') ? { random: true } : {}),
           ...(carryChanges ? { carryChanges: true } : {}),
-        }, adoptOptions())
+          ...(shouldFetchBase ? { fetchBase: true } : {}),
+        }, adoptOptions(initialDraft))
         return undefined
       } catch (cause) {
         return cause instanceof Error ? cause.message : String(cause)
       }
     }
+    const createOpts = {
+      ...(carryChanges ? { carryChanges: true } : {}),
+      ...(shouldFetchBase ? { fetchBase: true } : {}),
+    }
+    const hasCreateOpts = Object.keys(createOpts).length > 0
     const result = cutout
       ? (customName !== undefined && customName !== ''
-          ? await requestWorktreeCutout(cwd, branch, customName, carryChanges ? { carryChanges: true } : undefined)
-          : await requestWorktreeCutout(cwd, branch, undefined, { random: true, ...(carryChanges ? { carryChanges: true } : {}) }))
-      : await requestWorktree(cwd, branch, carryChanges ? { carryChanges: true } : undefined)
+          ? await requestWorktreeCutout(cwd, branch, customName, hasCreateOpts ? createOpts : undefined)
+          : await requestWorktreeCutout(cwd, branch, undefined, { random: true, ...createOpts }))
+      : await requestWorktree(cwd, branch, hasCreateOpts ? createOpts : undefined)
     if (!result.ok) return result.error
     try {
-      await adoptWorktree(result.path, adoptOptions())
+      await adoptWorktree(result.path, adoptOptions(initialDraft))
     } catch (cause) {
       return cause instanceof Error ? cause.message : String(cause)
     }
@@ -1745,7 +1891,7 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
       }
     }).catch(() => { /* a prune failure must not disturb the session flow */ })
     return undefined
-  }), [adoptOptions, adoptWorktree, armDeferredWorktree, cwd, isSwitchSessionDirectory, pruneWorktrees, pushToast, repo.facts?.worktrees, runGuarded, t])
+  }), [adoptOptions, adoptWorktree, armDeferredWorktree, cwd, isSwitchSessionDirectory, pruneWorktrees, pushToast, repo.facts, runGuarded, session.blank, t])
 
   const facts = repo.facts
   // The session sits in a linked worktree when its own directory is NOT the
@@ -1882,6 +2028,9 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
 
   const showCarryChangesOption = confirm !== null
     && (confirm.kind === 'worktree-cutout' || (confirm.kind === 'worktree' && existingWorktree === undefined))
+  const showFetchBaseOption = showCarryChangesOption
+    && !isCommitConfirmBase
+    && branchHasRemoteBase(facts.branches, confirm.branch)
   const confirmFooterOption = confirm?.kind === 'remove-worktree' && confirm.branch !== ''
     ? (
         <div className={css.popCheckboxRow}>
@@ -1909,6 +2058,20 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
               title={t('carryChangesHint')}
               label={t('carryChangesLabel')}
             />
+            {showFetchBaseOption && (
+              <Checkbox
+                className={css.popCheckbox}
+                checked={confirm.fetchBase === true}
+                onChange={(checked) => {
+                  setConfirm(current => current !== null && (current.kind === 'worktree' || current.kind === 'worktree-cutout')
+                    ? { ...current, fetchBase: checked }
+                    : current)
+                }}
+                disabled={busy}
+                title={t('fetchBaseHint')}
+                label={t('fetchBaseLabel')}
+              />
+            )}
           </div>
         )
       : undefined
@@ -2004,7 +2167,13 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
       } else if (confirm.kind === 'worktree-cutout' && !cutoutValid) {
         return
       } else {
-        void doWorktree(confirm.branch, confirm.kind === 'worktree-cutout', confirm.draft, confirm.carryChanges === true)
+        void doWorktree(
+          confirm.branch,
+          confirm.kind === 'worktree-cutout',
+          confirm.draft,
+          confirm.carryChanges === true,
+          confirm.fetchBase === true,
+        )
       }
     },
     onCancel: () => { if (!busy) setConfirm(null) },
@@ -2055,6 +2224,8 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
         // nothing here reopens it.
         canAdopt={session.blank || inLinkedWorktree}
         canWorktree={session.blank && !inLinkedWorktree}
+        isEmptyRepo={facts.unborn === true && facts.branches.length === 0}
+        onInitialCommit={doInitialCommit}
         sandboxGitWriteRestricted={facts.sandboxGitWriteRestricted === true}
         onWorktree={(branch) => {
           // The reuse/new/remote-twin confirm staged from a RIGHT-CLICKED
@@ -2287,7 +2458,43 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
         const inspecting = mergeCleanup.inspect === undefined && mergeCleanup.inspectError === null
         const dirty = mergeCleanup.inspect?.dirty ?? 0
         const blockedByDirty = mergeCleanup.inspect != null && dirty > 0
-        const disabledConfirm = mergeCleanup.busy || running || inspecting || blockedByDirty || mergeCleanup.inspectError !== null
+        const diverged = mergeCleanup.diverged || mergeCleanup.inspect?.canFastForward === false
+        const pendingCommitCount = mergeCleanup.inspect?.pendingCommitCount ?? 0
+        const ffBlocked = diverged
+        const disabledConfirm = mergeCleanup.busy
+          || running
+          || inspecting
+          || blockedByDirty
+          || mergeCleanup.inspectError !== null
+          || (mergeCleanup.strategy === 'ff-only' && ffBlocked)
+        const strategies: readonly {
+          readonly id: MergeCleanupStrategy
+          readonly title: string
+          readonly flag: string
+          readonly desc: string
+          readonly disabled?: boolean
+          readonly badge?: string
+        }[] = [
+          {
+            id: 'ff-only',
+            title: t('mergeCleanup.strategyFfOnly'),
+            flag: '--ff-only',
+            desc: t('mergeCleanup.strategyFfOnlyDesc'),
+            ...(ffBlocked ? { disabled: true, badge: t('mergeCleanup.strategyFfOnlyDivergedBadge') } : {}),
+          },
+          {
+            id: 'merge',
+            title: t('mergeCleanup.strategyMerge'),
+            flag: '--no-ff',
+            desc: t('mergeCleanup.strategyMergeDesc'),
+          },
+          {
+            id: 'squash',
+            title: t('mergeCleanup.strategySquash'),
+            flag: '--squash',
+            desc: t('mergeCleanup.strategySquashDesc'),
+          },
+        ]
         return (
           <Modal
             open
@@ -2324,6 +2531,11 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
                   <span>{mergeCleanup.branch}</span>
                   <span className={css.mergeArrowSep} aria-hidden="true">→</span>
                   <span>{mergeCleanup.targetBranch}</span>
+                  {pendingCommitCount > 0 && (
+                    <span className={css.mergePendingBadge}>
+                      {t('mergeCleanup.pendingCommits', { n: pendingCommitCount })}
+                    </span>
+                  )}
                 </div>
                 <div className={css.popTargetPath} title={mergeCleanup.path}>{mergeCleanup.path}</div>
               </div>
@@ -2350,6 +2562,76 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
                   <span className={css.popDotSafe} aria-hidden="true" />
                   <span>{t('worktreeRemove.clean')}</span>
                 </p>
+              )}
+              {diverged && mergeCleanup.error === null && (
+                <div className={css.mergeWarnBanner} role="status">
+                  <span className={css.mergeDotWarnAmber} aria-hidden="true" />
+                  <span>{t('mergeCleanup.divergedHint', { branch: mergeCleanup.branch, target: mergeCleanup.targetBranch })}</span>
+                </div>
+              )}
+              {!blockedByDirty && !running && (
+                <>
+                  <p className={css.mergeSectionLabel}>{t('mergeCleanup.strategyLabel')}</p>
+                  <div className={css.mergeStrategyGroup} role="radiogroup" aria-label={t('mergeCleanup.strategyGroupAria')}>
+                    {strategies.map(opt => {
+                      const selected = mergeCleanup.strategy === opt.id
+                      const rowDisabled = mergeCleanup.busy || opt.disabled === true
+                      return (
+                        <label
+                          key={opt.id}
+                          className={`${css.mergeStrategyRow ?? ''} ${selected ? (css.mergeStrategyRowSelected ?? '') : ''} ${rowDisabled ? (css.mergeStrategyRowDisabled ?? '') : ''}`.trim()}
+                        >
+                          <input
+                            type="radio"
+                            name="mergeCleanupStrategy"
+                            value={opt.id}
+                            checked={selected}
+                            disabled={rowDisabled}
+                            onChange={() => { selectMergeCleanupStrategy(opt.id) }}
+                          />
+                          <div className={css.mergeStrategyContent}>
+                            <div className={css.mergeStrategyHead}>
+                              <span className={css.mergeStrategyTitle}>{opt.title}</span>
+                              <span className={css.mergeStrategyFlag}>{opt.flag}</span>
+                              {opt.badge !== undefined && (
+                                <span className={css.mergeStrategyDiverged}>{opt.badge}</span>
+                              )}
+                            </div>
+                            <p className={css.mergeStrategyDesc}>{opt.desc}</p>
+                          </div>
+                        </label>
+                      )
+                    })}
+                  </div>
+                  {mergeCleanup.strategy === 'squash' && (
+                    <>
+                      <div className={css.mergeSquashField}>
+                        <label className={css.mergeSectionLabel} htmlFor="dsh-merge-cleanup-squash-msg">
+                          {t('mergeCleanup.squashMessageLabel')}
+                        </label>
+                        <textarea
+                          id="dsh-merge-cleanup-squash-msg"
+                          className={css.mergeSquashTextarea}
+                          value={mergeCleanup.commitMessage}
+                          disabled={mergeCleanup.busy}
+                          placeholder={t('mergeCleanup.squashMessagePlaceholder')}
+                          onChange={(event) => {
+                            const value = event.target.value
+                            setMergeCleanup(cur => cur === null ? null : {
+                              ...cur,
+                              commitMessage: value,
+                              commitMessageEdited: true,
+                            })
+                          }}
+                        />
+                      </div>
+                      <div className={css.mergeWarnBanner} role="note">
+                        <span className={css.mergeDotWarnAmber} aria-hidden="true" />
+                        <span>{t('mergeCleanup.squashDeleteNote', { branch: mergeCleanup.branch })}</span>
+                      </div>
+                    </>
+                  )}
+                </>
               )}
               {mergeCleanup.inspectError !== null && (
                 <div className={css.popDetailBanner} role="alert">{mergeCleanup.inspectError}</div>

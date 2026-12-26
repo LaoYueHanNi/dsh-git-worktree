@@ -520,7 +520,7 @@ describe('BranchChipDock wave 2A flows', () => {
     expect(peekToast()?.action?.label).toBe('undoAction')
   })
 
-  it('handles merge-cleanup dirty block, friendly errors, and clean success with DSH cleanup + undo toast', async () => {
+  it('handles merge-cleanup dirty block, not_fast_forward switch to merge, and clean success with DSH cleanup + undo toast', async () => {
     vi.mocked(requestInspectWorktree).mockResolvedValueOnce({ ok: true, dirty: 2 })
     let out = await settle(render)
     getMenuProps(out).onMergeCleanup?.('/repo/.dsh/gitworktree/feat-wt', 'feat/wt')
@@ -531,10 +531,10 @@ describe('BranchChipDock wave 2A flows', () => {
     expect(confirmBtn.props.disabled).toBe(true)
     expect(JSON.stringify(modal.props.children)).toContain('mergeCleanup.dirtyBlocked')
 
-    // Re-open with a clean worktree.
+    // Re-open with a clean worktree (no preview fields -> defaults to ff-only).
     ;(modal.props.onClose as () => void)()
     out = await settle(render)
-    vi.mocked(requestInspectWorktree).mockResolvedValueOnce({ ok: true, dirty: 0 })
+    vi.mocked(requestInspectWorktree).mockResolvedValueOnce({ ok: true, dirty: 0, canFastForward: true })
     getMenuProps(out).onMergeCleanup?.('/repo/.dsh/gitworktree/feat-wt', 'feat/wt')
     out = await settle(render)
 
@@ -542,7 +542,7 @@ describe('BranchChipDock wave 2A flows', () => {
     confirmBtn = collectElements(modal.props.footer, el => el.type === 'button' && el.props.children === 'mergeCleanup.confirm')[0]!
     expect(confirmBtn.props.disabled).toBe(false)
 
-    // First attempt returns not_fast_forward.
+    // First attempt returns not_fast_forward -> ff-only becomes disabled and error prompts switching strategy.
     vi.mocked(requestMergeCleanupWorktree).mockResolvedValueOnce({
       ok: false,
       error: 'cannot ff',
@@ -552,27 +552,162 @@ describe('BranchChipDock wave 2A flows', () => {
     out = await settle(render)
     modal = collectElements(out, el => el.type === 'modal' && el.props.title === 'mergeCleanup.title')[0]!
     expect(JSON.stringify(modal.props.children)).toContain('mergeCleanup.notFastForward')
+    confirmBtn = collectElements(modal.props.footer, el => el.type === 'button' && el.props.children === 'mergeCleanup.confirm')[0]!
+    expect(confirmBtn.props.disabled).toBe(true)
 
-    // Second attempt succeeds with deleted branch OID.
+    // Switch strategy to merge (--no-ff) -> confirm re-enables and succeeds with deleted branch OID.
+    const mergeRadio = collectElements(modal.props.children, el => el.type === 'input' && el.props.value === 'merge')[0]!
+    ;(mergeRadio.props.onChange as () => void)()
+    out = await settle(render)
+
     vi.mocked(requestMergeCleanupWorktree).mockResolvedValueOnce({
       ok: true,
       merged: true,
+      strategy: 'merge',
       branch: 'feat/wt',
       targetBranch: 'main',
       path: '/repo/.dsh/gitworktree/feat-wt',
       pruned: false,
       branchDeleted: true,
-      branchOid: 'ff-oid',
+      branchOid: 'merge-oid',
     })
+    modal = collectElements(out, el => el.type === 'modal' && el.props.title === 'mergeCleanup.title')[0]!
     confirmBtn = collectElements(modal.props.footer, el => el.type === 'button' && el.props.children === 'mergeCleanup.confirm')[0]!
+    expect(confirmBtn.props.disabled).toBe(false)
     ;(confirmBtn.props.onClick as () => void)()
     await settle(render)
 
+    expect(requestMergeCleanupWorktree).toHaveBeenLastCalledWith('/repo', '/repo/.dsh/gitworktree/feat-wt', 'feat/wt', { strategy: 'merge' })
     expect(cleanupWorktreeDsh).toHaveBeenCalledWith('/repo/.dsh/gitworktree/feat-wt')
     expect(removeWorktree).not.toHaveBeenCalled()
     expect(onWorktreeRemoved).toHaveBeenCalledWith('/repo/.dsh/gitworktree/feat-wt')
-    expect(peekToast()?.text).toContain('mergeCleanup.done')
+    expect(peekToast()?.text).toContain('mergeCleanup.doneMerge')
     expect(peekToast()?.action?.label).toBe('undoAction')
+  })
+
+  it('supports diverged preview auto-switch, squash prefill + localStorage preference, and conflict handoff to UpdateSyncModal', async () => {
+    const store = new Map<string, string>()
+    const win = window as unknown as { localStorage?: unknown }
+    const prevStorage = win.localStorage
+    win.localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+    }
+    try {
+      // 1. Diverged preview automatically switches away from ff-only to merge and shows diverged hint.
+      vi.mocked(requestInspectWorktree).mockResolvedValueOnce({
+        ok: true,
+        dirty: 0,
+        canFastForward: false,
+        pendingCommits: ['feat: alpha', 'feat: beta'],
+        pendingCommitCount: 2,
+      })
+      let out = await settle(render)
+      getMenuProps(out).onMergeCleanup?.('/repo/.dsh/gitworktree/feat-wt', 'feat/wt')
+      out = await settle(render)
+
+      let modal = collectElements(out, el => el.type === 'modal' && el.props.title === 'mergeCleanup.title')[0]!
+      expect(JSON.stringify(modal.props.children)).toContain('mergeCleanup.divergedHint')
+      const ffRadio = collectElements(modal.props.children, el => el.type === 'input' && el.props.value === 'ff-only')[0]!
+      const mergeRadio = collectElements(modal.props.children, el => el.type === 'input' && el.props.value === 'merge')[0]!
+      const squashRadio = collectElements(modal.props.children, el => el.type === 'input' && el.props.value === 'squash')[0]!
+      expect(ffRadio.props.disabled).toBe(true)
+      expect(mergeRadio.props.checked).toBe(true)
+
+      // 2. Switching to squash persists preference, renders prefilled textarea + -D note, and sends custom message.
+      ;(squashRadio.props.onChange as () => void)()
+      out = await settle(render)
+      expect(store.get('dsh.gitWorktree.mergeCleanupStrategy')).toBe('squash')
+
+      modal = collectElements(out, el => el.type === 'modal' && el.props.title === 'mergeCleanup.title')[0]!
+      expect(JSON.stringify(modal.props.children)).toContain('mergeCleanup.squashDeleteNote')
+      const textarea = collectElements(modal.props.children, el => el.type === 'textarea')[0]!
+      expect(String(textarea.props.value)).toContain('- feat: alpha')
+      expect(String(textarea.props.value)).toContain('- feat: beta')
+      ;(textarea.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: 'feat: edited squash msg' } })
+      out = await settle(render)
+
+      // 3. Conflict on squash closes merge-cleanup modal, opens UpdateSyncModal, and never deletes the worktree.
+      vi.mocked(requestMergeCleanupWorktree).mockResolvedValueOnce({
+        ok: false,
+        error: 'merge conflict',
+        code: 'update_conflict',
+        update: {
+          kind: 'conflict',
+          source: 'integrate',
+          operation: 'merge',
+          branch: 'main',
+          upstream: 'feat/wt',
+          ahead: 1,
+          behind: 2,
+          dirty: 1,
+          conflictedFiles: ['src/app.ts'],
+        },
+      })
+      modal = collectElements(out, el => el.type === 'modal' && el.props.title === 'mergeCleanup.title')[0]!
+      let confirmBtn = collectElements(modal.props.footer, el => el.type === 'button' && el.props.children === 'mergeCleanup.confirm')[0]!
+      ;(confirmBtn.props.onClick as () => void)()
+      out = await settle(render)
+
+      expect(requestMergeCleanupWorktree).toHaveBeenLastCalledWith('/repo', '/repo/.dsh/gitworktree/feat-wt', 'feat/wt', {
+        strategy: 'squash',
+        commitMessage: 'feat: edited squash msg',
+      })
+      expect(collectElements(out, el => el.type === 'modal' && el.props.title === 'mergeCleanup.title')).toHaveLength(0)
+      const syncModal = collectElements(out, el => el.type === UpdateSyncModal)[0]
+      expect(syncModal).toBeDefined()
+      expect((syncModal!.props as unknown as UpdateSyncModalProps).details).toMatchObject({
+        kind: 'conflict',
+        source: 'integrate',
+        operation: 'merge',
+        upstream: 'feat/wt',
+        conflictedFiles: ['src/app.ts'],
+      })
+      expect(cleanupWorktreeDsh).not.toHaveBeenCalled()
+      expect(removeWorktree).not.toHaveBeenCalled()
+      expect(onWorktreeRemoved).not.toHaveBeenCalled()
+
+      // 4. Re-opening on a fast-forwardable branch remembers saved 'squash' preference and completes with doneSquash + Undo.
+      ;(syncModal!.props as unknown as UpdateSyncModalProps).onClose()
+      out = await settle(render)
+      vi.mocked(requestInspectWorktree).mockResolvedValueOnce({
+        ok: true,
+        dirty: 0,
+        canFastForward: true,
+        pendingCommits: ['feat: single commit'],
+        pendingCommitCount: 1,
+      })
+      getMenuProps(out).onMergeCleanup?.('/repo/.dsh/gitworktree/feat-wt', 'feat/wt')
+      out = await settle(render)
+
+      modal = collectElements(out, el => el.type === 'modal' && el.props.title === 'mergeCleanup.title')[0]!
+      const savedSquashRadio = collectElements(modal.props.children, el => el.type === 'input' && el.props.value === 'squash')[0]!
+      expect(savedSquashRadio.props.checked).toBe(true)
+      const prefilledSingle = collectElements(modal.props.children, el => el.type === 'textarea')[0]!
+      expect(prefilledSingle.props.value).toBe('feat: single commit')
+
+      vi.mocked(requestMergeCleanupWorktree).mockResolvedValueOnce({
+        ok: true,
+        merged: true,
+        strategy: 'squash',
+        branch: 'feat/wt',
+        targetBranch: 'main',
+        path: '/repo/.dsh/gitworktree/feat-wt',
+        pruned: false,
+        branchDeleted: true,
+        branchOid: 'sq-oid',
+      })
+      confirmBtn = collectElements(modal.props.footer, el => el.type === 'button' && el.props.children === 'mergeCleanup.confirm')[0]!
+      ;(confirmBtn.props.onClick as () => void)()
+      await settle(render)
+
+      expect(cleanupWorktreeDsh).toHaveBeenCalledWith('/repo/.dsh/gitworktree/feat-wt')
+      expect(peekToast()?.text).toContain('mergeCleanup.doneSquash')
+      expect(peekToast()?.action?.label).toBe('undoAction')
+    } finally {
+      win.localStorage = prevStorage
+    }
   })
 
   it('passes carryChanges option and emits carryWarning & postCreateCommandWarning toasts', async () => {

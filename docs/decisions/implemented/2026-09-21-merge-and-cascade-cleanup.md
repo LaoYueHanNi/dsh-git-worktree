@@ -10,6 +10,9 @@ Status: implemented
 
 ## Decision
 
+> [!NOTE]
+> 本决策中第 3 节「仅支持严格 `--ff-only` 合并并清理」的设计已于 2026-12-26 由 [DR: 合并并清理工作树支持多合并策略与统一冲突分栏闭环](../implemented/2026-12-26-merge-cleanup-strategies-and-conflict-handoff.md) 部分取代：`/merge-cleanup` 现已扩展支持 `ff-only`、`merge`（`--no-ff --no-edit`）与 `squash`（`--squash` + commit），并在后两者遇冲突时保留现场接入共享冲突分栏解决器。
+
 落地三套互补的生命周期闭环能力，并在删分支路径引入 OID 级撤回保护：
 
 1. **分支删除二次确认强制删除（`-D`）与 8 秒撤回恢复**：
@@ -18,9 +21,9 @@ Status: implemented
 2. **三大入口工作树删除级联清理本地分支**：
    - 分支菜单、侧边栏右键菜单与跨仓库工作树管理器的删除确认弹窗（`RemoveConfirmModal` / `ChipConfirm`）均提供默认未勾选的「同时删除本地分支」复选框。
    - 严格先完成工作树移除与 DSH 侧归档/注销，再执行分支删除（`-d` 优先，遇 `branch_not_merged` 弹二次强制确认模态框，放弃则保留分支，删除成功则附带 8 秒「撤回」Toast）。
-3. **快进合并并清理（`POST /plugin/git-worktree/merge-cleanup`）**：
+3. **合并并清理（`POST /plugin/git-worktree/merge-cleanup`）**：
    - 主仓库分支菜单的链接工作树行提供「合并到当前分支并清理」显式动词（有运行中会话或存在未提交改动时拦截）。
-   - Host 侧按顺序执行原子门控：拒绝目标即当前工作树（`same_worktree`）→ 预检工作树脏文件（`worktree_dirty`）→ 在当前检出目录执行严格快进 `git merge --ff-only refs/heads/<branch>`（不使用 `--`，遇主目录脏改动返回 `main_dirty`，遇分叉返回 `not_fast_forward`，绝不留下冲突现场）→ 移除工作树登记与目录 → 安全删除已合并本地分支并返回 tip OID；客户端通过 `cleanupWorktreeDsh` 仅做 DSH 侧会话归档与工作区注销（不再重复请求 `/remove`）并弹出带「撤回」的成功 Toast。
+   - Host 侧按顺序执行原子门控：拒绝目标即当前工作树（`same_worktree`）→ 预检工作树脏文件（`worktree_dirty`）→ 在当前检出目录按所选策略执行合并（默认严格快进 `ff-only`，或 `merge` / `squash`；遇分叉在 `ff-only` 下返回 `not_fast_forward`，在 `merge` / `squash` 遇冲突时保留现场返回统一 `409` 冲突信封而不删除工作树）→ 移除工作树登记与目录 → 删除本地分支并返回 tip OID；客户端通过 `cleanupWorktreeDsh` 仅做 DSH 侧会话归档与工作区注销（不再重复请求 `/remove`）并弹出带「撤回」的成功 Toast。
 4. **跨仓库工作树管理器「已合并」识别与一键批量清理**：
    - `POST /plugin/git-worktree/inspect` 支持可选 `includeMerged?: boolean`，通过 `git merge-base --is-ancestor` 检测工作树分支是否已合入所属主仓库 `HEAD`（以正则区分真实 Git fatal/error 与非祖先 exit 1）。
    - `WorktreeManagerModal` 展示绿色「已合并」徽标，并在顶部提供「清理已合并」批量清理弹窗：仅纳入干净、无运行中会话、非孤儿且非 DSH 官方托管的已合并工作树，可选连带删除本地分支并逐条汇报清理结果。

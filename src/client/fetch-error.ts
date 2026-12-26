@@ -89,7 +89,7 @@ function classify(text: string): FetchFailureKind | null {
   if (/does not appear to be a git repository/i.test(text)) return 'remotePathMissing'
   if (/permission denied \(publickey\)|too many authentication failures|authentication failed|could not read from remote repository\. please make sure you have the correct access rights/i.test(text)) return 'remoteAuthFailed'
   if (/repository not found|not found\.\s*$/im.test(text)) return 'remoteNotFound'
-  if (/could not resolve hostname|name or service not known|connection (?:timed out|refused|reset)|network is unreachable|failed to connect|temporary failure in name resolution/i.test(text)) return 'remoteUnreachable'
+  if (/could not resolve hostname|name or service not known|connection (?:timed out|refused|reset)|git command timed out|network is unreachable|failed to connect|temporary failure in name resolution/i.test(text)) return 'remoteUnreachable'
   if (/could not read from remote repository/i.test(text)) return 'remoteUnknown'
   return null
 }

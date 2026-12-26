@@ -452,4 +452,21 @@ describe('BranchMenu trailing more button & Windows sandbox notice', () => {
     expect(itemLabels).toContain(zh.ctxCheckout)
     expect(itemLabels).not.toContain(zh.ctxWorktree)
   })
+
+  it('renders a minimal running status dot only on worktree rows with an active session', () => {
+    const props = makeProps({
+      canAdopt: true,
+      rows: [
+        { name: 'main', kind: 'local' },
+        { name: 'wt/busy', kind: 'worktree', path: '/repo/.dsh/gitworktree/wt-busy' },
+        { name: 'wt/idle', kind: 'worktree', path: '/repo/.dsh/gitworktree/wt-idle' },
+      ],
+      worktreeRemovalBlocked: (path) => path === '/repo/.dsh/gitworktree/wt-busy',
+    })
+    const tree = hooks.flush(() => BranchMenu(props))
+    const busyRow = findAll(tree, el => el.type === 'button' && el.props['data-branch'] === 'wt/busy')[0]!
+    const idleRow = findAll(tree, el => el.type === 'button' && el.props['data-branch'] === 'wt/idle')[0]!
+    expect(findAll(busyRow, el => el.props['data-worktree-running'] === 'true')).toHaveLength(1)
+    expect(findAll(idleRow, el => el.props['data-worktree-running'] === 'true')).toHaveLength(0)
+  })
 })

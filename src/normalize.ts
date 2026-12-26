@@ -141,3 +141,32 @@ export function generateRandomBranchName(
     if (!(isTaken?.(candidate) ?? false)) return candidate
   }
 }
+
+/**
+ * Build a plain-text default commit message for squash-merging `branch` from
+ * its pending commit subjects (`targetHead..branch`). Shared between host
+ * fallback and client prefill so both produce identical text.
+ */
+export function buildDefaultSquashMessage(
+  branch: string,
+  subjects: readonly string[],
+  totalCount?: number,
+): string {
+  const cleaned = subjects.map(line => line.trim()).filter(line => line !== '')
+  const count = totalCount !== undefined && totalCount > cleaned.length ? totalCount : cleaned.length
+  if (cleaned.length === 0) {
+    return `Squash merge branch '${branch}'`
+  }
+  if (cleaned.length === 1 && count <= 1) {
+    return cleaned[0]!
+  }
+  const lines = [
+    `Squash merge branch '${branch}' (${count} commits)`,
+    '',
+    ...cleaned.map(subject => `- ${subject}`),
+  ]
+  if (count > cleaned.length) {
+    lines.push(`- ... (+${count - cleaned.length} more)`)
+  }
+  return lines.join('\n')
+}

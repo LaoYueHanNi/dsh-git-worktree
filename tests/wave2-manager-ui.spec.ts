@@ -167,9 +167,11 @@ describe('collectMergedCleanupCandidates', () => {
     { path: '/wt/running', repoRoot: '/repo', repoName: 'repo', branch: 'feat/run', source: 'project' },
     { path: '/wt/dirty', repoRoot: '/repo', repoName: 'repo', branch: 'feat/dirty', source: 'project' },
     { path: '/wt/unmerged', repoRoot: '/repo', repoName: 'repo', branch: 'feat/wip', source: 'project' },
+    { path: '/wt/mid-rebase', repoRoot: '/repo', repoName: 'repo', branch: 'feat/rebase', source: 'project', inProgressOp: 'rebase' },
+    { path: '/wt/conflicted', repoRoot: '/repo', repoName: 'repo', branch: 'feat/conflict', source: 'project' },
   ]
 
-  it('keeps only plugin-managed, clean, idle, merged worktrees with a branch', () => {
+  it('keeps only plugin-managed, clean, idle, non-conflicted merged worktrees with a branch', () => {
     const inspects = {
       '/wt/merged': { dirty: 0, ahead: 0, merged: true },
       '/wt/official': { dirty: 0, ahead: 0, merged: true },
@@ -177,6 +179,8 @@ describe('collectMergedCleanupCandidates', () => {
       '/wt/running': { dirty: 0, ahead: 0, merged: true },
       '/wt/dirty': { dirty: 2, ahead: 0, merged: true },
       '/wt/unmerged': { dirty: 0, ahead: 1, merged: false },
+      '/wt/mid-rebase': { dirty: 0, ahead: 0, merged: true, inProgressOp: 'rebase' as const },
+      '/wt/conflicted': { dirty: 0, ahead: 0, merged: true, conflicted: true },
     }
     const candidates = collectMergedCleanupCandidates(entries, inspects, path => path === '/wt/running')
     expect(candidates.map(e => e.path)).toEqual(['/wt/merged'])
@@ -278,6 +282,71 @@ describe('WorktreeManagerModal merged badge and batch cleanup', () => {
     expect(nodes(tree).some(n => n.props.children === 'manager.cleanMergedEmpty')).toBe(true)
     const disabledConfirm = nodes(tree).find(n => n.type === 'button' && n.props.variant === 'primary')!
     expect(disabledConfirm.props.disabled).toBe(true)
+  })
+
+  it('sorts rows by attention priority, renders conflict/in-progress/ahead/running indicators, and filters via status tabs', async () => {
+    const face = makeFace({
+      listWorktrees: vi.fn().mockResolvedValue({
+        worktrees: [
+          { path: '/repo/.dsh/gitworktree/a-clean', repoRoot: '/repo', repoName: 'repo', branch: 'a-clean', source: 'project' },
+          { path: '/repo/.dsh/gitworktree/b-merged', repoRoot: '/repo', repoName: 'repo', branch: 'b-merged', source: 'project' },
+          { path: '/repo/.dsh/gitworktree/c-ahead', repoRoot: '/repo', repoName: 'repo', branch: 'c-ahead', source: 'project' },
+          { path: '/repo/.dsh/gitworktree/d-dirty', repoRoot: '/repo', repoName: 'repo', branch: 'd-dirty', source: 'project' },
+          { path: '/repo/.dsh/gitworktree/e-conflict', repoRoot: '/repo', repoName: 'repo', branch: 'e-conflict', source: 'project' },
+        ],
+        legacyRoot: '/legacy',
+        legacyRootExists: false,
+      }),
+      inspectWorktree: vi.fn(async (path: string) => {
+        if (path.endsWith('/e-conflict')) return { dirty: 2, ahead: 0, merged: false, inProgressOp: 'merge' as const, conflicted: true }
+        if (path.endsWith('/d-dirty')) return { dirty: 3, ahead: 0, merged: false }
+        if (path.endsWith('/c-ahead')) return { dirty: 0, ahead: 2, merged: false }
+        if (path.endsWith('/b-merged')) return { dirty: 0, ahead: 0, merged: true }
+        return { dirty: 0, ahead: 0, merged: false }
+      }),
+      workspaces: () => [
+        { workspaceId: 'ws-ahead', path: '/repo/.dsh/gitworktree/c-ahead', sessionIds: ['s-run'] },
+      ],
+      sessionById: (id: string) => (id === 's-run' ? { running: true, blank: false, updatedAt: 100 } : undefined),
+    })
+
+    const render = () => WorktreeManagerModal({ open: true, onClose: vi.fn(), face, t })
+    let tree = await hooks.flush(render)
+
+    // Default "all" view sorts rows by attention priority within the group.
+    const rowPaths = () => nodes(tree)
+      .filter(n => typeof n.props['data-worktree-path'] === 'string')
+      .map(n => n.props['data-worktree-path'] as string)
+    expect(rowPaths()).toEqual([
+      '/repo/.dsh/gitworktree/e-conflict',
+      '/repo/.dsh/gitworktree/d-dirty',
+      '/repo/.dsh/gitworktree/c-ahead',
+      '/repo/.dsh/gitworktree/b-merged',
+      '/repo/.dsh/gitworktree/a-clean',
+    ])
+
+    // Conflict badge, unpushed badge, and running status dot + badge are rendered.
+    expect(nodes(tree).some(n => n.props['data-worktree-state'] === 'conflict')).toBe(true)
+    expect(nodes(tree).some(n => n.props.children === 'manager.opMergeConflict')).toBe(true)
+    expect(nodes(tree).some(n => n.props.children === 'manager.ahead.other:{"n":2}')).toBe(true)
+    expect(nodes(tree).some(n => n.props['data-running-dot'] === 'true')).toBe(true)
+    expect(nodes(tree).some(n => n.type === 'tag' && n.props.children === 'manager.runningBadge')).toBe(true)
+
+    // Switch to "Needs attention" filter -> keeps conflict, dirty, and ahead only.
+    const attentionTab = nodes(tree).find(n => n.type === 'button' && n.props['data-status-filter'] === 'attention')!
+    ;(attentionTab.props.onClick as () => void)()
+    tree = await hooks.flush(render)
+    expect(rowPaths()).toEqual([
+      '/repo/.dsh/gitworktree/e-conflict',
+      '/repo/.dsh/gitworktree/d-dirty',
+      '/repo/.dsh/gitworktree/c-ahead',
+    ])
+
+    // Switch to "Merged" filter -> keeps only the merged row.
+    const mergedTab = nodes(tree).find(n => n.type === 'button' && n.props['data-status-filter'] === 'merged')!
+    ;(mergedTab.props.onClick as () => void)()
+    tree = await hooks.flush(render)
+    expect(rowPaths()).toEqual(['/repo/.dsh/gitworktree/b-merged'])
   })
 })
 

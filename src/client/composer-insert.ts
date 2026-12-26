@@ -31,8 +31,8 @@ function isOutsideOverlay(el: HTMLElement): boolean {
   return el.closest('[role="dialog"], [role="menu"], [data-commit-history]') === null
 }
 
-function findComposerElement(): HTMLTextAreaElement | HTMLElement | null {
-  if (typeof document === 'undefined') return null
+export function findComposerElement(): HTMLTextAreaElement | HTMLElement | null {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null
   const selectors = [
     '[data-composer-card] textarea:not([disabled]):not([readonly])',
     '[data-composer-card] [contenteditable="true"]',
@@ -97,6 +97,48 @@ function insertIntoContentEditable(el: HTMLElement, snippet: string): void {
   if (!inserted) {
     el.appendChild(document.createTextNode(payload))
     el.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+}
+
+/** Read the current text value from a composer element (textarea or contenteditable). */
+function readElementDraft(el: HTMLTextAreaElement | HTMLElement): string {
+  if (el.tagName === 'TEXTAREA') return (el as HTMLTextAreaElement).value ?? ''
+  return el.textContent ?? ''
+}
+
+/**
+ * Read the current draft text in the active conversation composer (outside any
+ * modal/menu overlay). Returns an empty string when no composer is mounted.
+ */
+export function readComposerDraft(): string {
+  const composer = findComposerElement()
+  if (composer === null) return ''
+  try {
+    return readElementDraft(composer)
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Write `text` into the active composer ONLY when the composer is mounted AND
+ * currently empty (whitespace-only counts as empty). Never overwrites existing
+ * user content.
+ */
+export function setComposerDraftIfEmpty(text: string): 'applied' | 'preserved' | 'missing' {
+  if (text.trim() === '') return 'preserved'
+  const composer = findComposerElement()
+  if (composer === null) return 'missing'
+  try {
+    if (readElementDraft(composer).trim() !== '') return 'preserved'
+    if (composer.tagName === 'TEXTAREA') {
+      insertIntoTextarea(composer as HTMLTextAreaElement, text)
+    } else {
+      insertIntoContentEditable(composer, text)
+    }
+    return 'applied'
+  } catch {
+    return 'missing'
   }
 }
 

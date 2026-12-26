@@ -54,6 +54,12 @@ export interface AdoptWorktreeOptions {
    * prefer the exact clicked Workspace.
    */
   readonly preferredWorkspaceId?: string | undefined
+  /**
+   * Optional draft text captured from the originating blank session composer
+   * before jumping into a newly created worktree workspace/session. Applied
+   * only when the destination composer is ready and empty (never overwrites).
+   */
+  readonly initialDraft?: string | undefined
 }
 
 export interface BranchChipInjected {

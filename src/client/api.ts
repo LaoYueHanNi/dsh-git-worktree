@@ -19,9 +19,9 @@ export const fetchHistory = (body: HistoryBody, signal: AbortSignal): Promise<Ca
 export const fetchAuthors = (body: AuthorsBody, signal: AbortSignal): Promise<Call<AuthorList>> => graphRead(ROUTE_AUTHORS, body, signal)
 export const fetchCommit = (repoPath: string, oid: string, signal: AbortSignal): Promise<Call<CommitDetail>> => graphRead(ROUTE_COMMIT, { repoPath, oid }, signal)
 import type {
-  ArmDeferredWorktreeBody, BranchIntegrateMode, BranchIntegrateResult, CheckoutFailureDetails, CommitCherryPickResult, CommitResetMode, CommitResetResult, CommitRevertResult, CreateBranchResult, CreateTagResult, CreateWorktreeResult, DeferredWorktreeActionBody, DeferredWorktreeSnapshot, DeleteBranchResult, DeleteRemoteBranchResult, EnsureDirectoryResult, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeResult, MergeCleanupResult, PathExistsResult, PrCheckoutBody, PrCheckoutResult, PrContextResult, PrResolveBody, PrResolveResult, PurgeDirectoryResult, RemoveWorktreeResult, RenameBranchResult, RepoStatus, RestoreBranchResult, RouteError, SetSessionDirectoryResult, SwitchResult, SwitchStrategy, UpdateAbortResult, UpdateBody, UpdateConflictSide, UpdateContinueResult, UpdateFailureDetails, UpdateInProgressOp, UpdateResolveResult, UpdateResult, WorktreesAllResult,
+  ArmDeferredWorktreeBody, BranchIntegrateMode, BranchIntegrateResult, CheckoutFailureDetails, CommitCherryPickResult, CommitResetMode, CommitResetResult, CommitRevertResult, CreateBranchResult, CreateTagResult, CreateWorktreeResult, DeferredWorktreeActionBody, DeferredWorktreeSnapshot, DeleteBranchResult, DeleteRemoteBranchResult, EnsureDirectoryResult, FetchResult, GroupWorkspacesResult, HeadStatus, InitialCommitResult, InspectWorktreeResult, MergeCleanupResult, MergeCleanupStrategy, PathExistsResult, PrCheckoutBody, PrCheckoutResult, PrContextResult, PrResolveBody, PrResolveResult, PurgeDirectoryResult, RemoveWorktreeResult, RenameBranchResult, RepoStatus, RestoreBranchResult, RouteError, SetSessionDirectoryResult, SwitchResult, SwitchStrategy, UpdateAbortResult, UpdateBody, UpdateConflictSide, UpdateContinueResult, UpdateFailureDetails, UpdateInProgressOp, UpdateResolveResult, UpdateResult, WorktreesAllResult,
 } from '../wire.ts'
-import { ROUTE_BRANCH, ROUTE_BRANCH_DELETE, ROUTE_BRANCH_INTEGRATE, ROUTE_BRANCH_RENAME, ROUTE_BRANCH_RESTORE, ROUTE_COMMIT_CHERRY_PICK, ROUTE_COMMIT_RESET, ROUTE_COMMIT_REVERT, ROUTE_DEFERRED, ROUTE_DEFERRED_ACTION, ROUTE_DEFERRED_ARM, ROUTE_DEFERRED_EVENTS, ROUTE_ENSURE_DIRECTORY, ROUTE_EXISTS, ROUTE_FETCH, ROUTE_GROUP, ROUTE_HEAD, ROUTE_INSPECT, ROUTE_MERGE_CLEANUP, ROUTE_PR_CHECKOUT, ROUTE_PR_CONTEXT, ROUTE_PR_RESOLVE, ROUTE_PURGE, ROUTE_REMOTE_BRANCH_DELETE, ROUTE_REMOVE, ROUTE_SESSION_CWD, ROUTE_STATUS, ROUTE_SWITCH, ROUTE_TAG_CREATE, ROUTE_UPDATE, ROUTE_UPDATE_ABORT, ROUTE_UPDATE_CONTINUE, ROUTE_UPDATE_RESOLVE, ROUTE_WORKTREE, ROUTE_WORKTREES_ALL } from '../wire.ts'
+import { ROUTE_BRANCH, ROUTE_BRANCH_DELETE, ROUTE_BRANCH_INTEGRATE, ROUTE_BRANCH_RENAME, ROUTE_BRANCH_RESTORE, ROUTE_COMMIT_CHERRY_PICK, ROUTE_COMMIT_RESET, ROUTE_COMMIT_REVERT, ROUTE_DEFERRED, ROUTE_DEFERRED_ACTION, ROUTE_DEFERRED_ARM, ROUTE_DEFERRED_EVENTS, ROUTE_ENSURE_DIRECTORY, ROUTE_EXISTS, ROUTE_FETCH, ROUTE_GROUP, ROUTE_HEAD, ROUTE_INITIAL_COMMIT, ROUTE_INSPECT, ROUTE_MERGE_CLEANUP, ROUTE_PR_CHECKOUT, ROUTE_PR_CONTEXT, ROUTE_PR_RESOLVE, ROUTE_PURGE, ROUTE_REMOTE_BRANCH_DELETE, ROUTE_REMOVE, ROUTE_SESSION_CWD, ROUTE_STATUS, ROUTE_SWITCH, ROUTE_TAG_CREATE, ROUTE_UPDATE, ROUTE_UPDATE_ABORT, ROUTE_UPDATE_CONTINUE, ROUTE_UPDATE_RESOLVE, ROUTE_WORKTREE, ROUTE_WORKTREES_ALL } from '../wire.ts'
 
 /** One route call outcome: the parsed body, or the error envelope text (+ optional structured code). */
 type Call<T> =
@@ -195,12 +195,13 @@ export async function fetchHead(path: string, signal?: AbortSignal): Promise<Cal
 export function requestWorktree(
   repoPath: string,
   branch: string,
-  options?: { readonly carryChanges?: boolean },
+  options?: { readonly carryChanges?: boolean; readonly fetchBase?: boolean },
 ): Promise<Call<CreateWorktreeResult>> {
   return post<CreateWorktreeResult>(ROUTE_WORKTREE, {
     repoPath,
     branch,
     ...(options?.carryChanges === true ? { carryChanges: true } : {}),
+    ...(options?.fetchBase === true ? { fetchBase: true } : {}),
   })
 }
 
@@ -216,7 +217,7 @@ export function requestWorktreeCutout(
   repoPath: string,
   branch: string,
   name?: string,
-  options?: { readonly random?: boolean; readonly carryChanges?: boolean },
+  options?: { readonly random?: boolean; readonly carryChanges?: boolean; readonly fetchBase?: boolean },
 ): Promise<Call<CreateWorktreeResult>> {
   const trimmed = name?.trim()
   return post<CreateWorktreeResult>(ROUTE_WORKTREE, {
@@ -226,7 +227,17 @@ export function requestWorktreeCutout(
     ...(trimmed !== undefined && trimmed !== '' ? { name: trimmed } : {}),
     ...(options?.random === true ? { random: true } : {}),
     ...(options?.carryChanges === true ? { carryChanges: true } : {}),
+    ...(options?.fetchBase === true ? { fetchBase: true } : {}),
   })
+}
+
+/**
+ * Create an explicit empty initial commit (`git commit --allow-empty -m "Initial commit"`)
+ * in a freshly initialized (unborn HEAD) repository without adding or committing
+ * any existing working-tree files.
+ */
+export function requestInitialCommit(repoPath: string): Promise<Call<InitialCommitResult>> {
+  return post<InitialCommitResult>(ROUTE_INITIAL_COMMIT, { repoPath })
 }
 
 /**
@@ -386,15 +397,23 @@ export function requestRestoreBranch(repoPath: string, name: string, oid: string
 }
 
 /**
- * Fast-forward merge a linked worktree branch into the current checkout, then
- * remove the worktree and delete its merged local branch.
+ * Merge a linked worktree branch into the current checkout (`ff-only`, `merge`,
+ * or `squash`), then remove the worktree and delete its local branch.
  */
 export function requestMergeCleanupWorktree(
   repoPath: string,
   worktreePath: string,
   branch: string,
+  options?: { readonly strategy?: MergeCleanupStrategy; readonly commitMessage?: string },
 ): Promise<Call<MergeCleanupResult>> {
-  return post<MergeCleanupResult>(ROUTE_MERGE_CLEANUP, { repoPath, worktreePath, branch })
+  const trimmedMsg = options?.commitMessage?.trim()
+  return post<MergeCleanupResult>(ROUTE_MERGE_CLEANUP, {
+    repoPath,
+    worktreePath,
+    branch,
+    ...(options?.strategy === undefined ? {} : { strategy: options.strategy }),
+    ...(trimmedMsg !== undefined && trimmedMsg !== '' ? { commitMessage: trimmedMsg } : {}),
+  })
 }
 
 /**
@@ -511,11 +530,17 @@ export async function requestGroupWorktrees(paths: readonly string[]): Promise<C
  */
 export function requestInspectWorktree(
   path: string,
-  options?: { readonly includeMerged?: boolean },
+  options?: {
+    readonly includeMerged?: boolean
+    readonly includeMergePreview?: boolean
+    readonly targetPath?: string
+  },
 ): Promise<Call<InspectWorktreeResult>> {
   return post<InspectWorktreeResult>(ROUTE_INSPECT, {
     path,
     ...(options?.includeMerged === true ? { includeMerged: true } : {}),
+    ...(options?.includeMergePreview === true ? { includeMergePreview: true } : {}),
+    ...(options?.targetPath === undefined ? {} : { targetPath: options.targetPath }),
   })
 }
 

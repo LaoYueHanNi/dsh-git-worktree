@@ -4,8 +4,10 @@
  */
 
 import { join } from 'node:path'
+import { buildCommitWebUrl, isSafeHttpUrl } from './commit-web-url.js'
 import { sanitizeBranchDir } from './normalize.js'
 import type {
+  CommitWebTarget,
   PrCandidateItem,
   PrContextResult,
   PrErrorCode,
@@ -14,6 +16,8 @@ import type {
   PrResolveResult,
   WorktreeEntry,
 } from './wire.js'
+
+export { buildCommitWebUrl, isSafeHttpUrl }
 
 /** Project-internal layout directory relative to repoRoot. */
 const PROJECT_LAYOUT_DIR = join('.dsh', 'gitworktree')
@@ -320,6 +324,9 @@ function splitOwnerAndRepo(fullPath: string): { owner: string; repo: string } | 
   return { owner, repo }
 }
 
+const FORBIDDEN_SCHEME_PATTERN = /^(?:javascript|data|vbscript|file|blob|about):/i
+const ALLOWED_REMOTE_PROTOCOLS = new Set(['https:', 'http:', 'ssh:', 'git:'])
+
 /**
  * Parse a Git remote fetch URL (`https://`, `http://`, `ssh://`, `git://`, or `git@host:owner/repo.git`)
  * into normalized host, owner/namespace, repository name, and heuristic provider kind.
@@ -331,14 +338,18 @@ export function parseRemoteUrl(url: string): {
   provider: PrProviderKind | null
 } | undefined {
   const trimmed = url.trim()
-  if (trimmed === '') return undefined
+  if (trimmed === '' || FORBIDDEN_SCHEME_PATTERN.test(trimmed)) return undefined
 
   // SCP-like syntax: git@github.com:owner/repo.git or user@gitlab.example.com:group/sub/repo.git
-  const scp = /^(?:[^@\s]+@)?([a-zA-Z0-9.-]+):([^/\s].*)$/.exec(trimmed)
+  const scp = /^([^@\s]+@)?([a-zA-Z0-9.-]+):([^/\s].*)$/.exec(trimmed)
   if (scp !== null && !trimmed.includes('://')) {
-    const host = scp[1]?.toLowerCase()
-    const path = scp[2]
+    const userPart = scp[1]
+    const host = scp[2]?.toLowerCase()
+    const path = scp[3]
     if (host === undefined || path === undefined) return undefined
+    // Without an explicit `user@` prefix, require a dotted hostname so arbitrary
+    // URI schemes like `custom:owner/repo` are never mistaken for SCP remotes.
+    if (userPart === undefined && !host.includes('.')) return undefined
     const split = splitOwnerAndRepo(path)
     if (split === undefined) return undefined
     return { host, owner: split.owner, repo: split.repo, provider: inferProviderFromHost(host) }
@@ -347,7 +358,7 @@ export function parseRemoteUrl(url: string): {
   try {
     const parsed = new URL(trimmed)
     const protocol = parsed.protocol.toLowerCase()
-    if (protocol !== 'https:' && protocol !== 'http:' && protocol !== 'ssh:' && protocol !== 'git:') {
+    if (!ALLOWED_REMOTE_PROTOCOLS.has(protocol)) {
       return undefined
     }
     const host = parsed.hostname.toLowerCase()
@@ -474,6 +485,124 @@ export function prRefSpec(provider: PrProviderKind, number: number): string {
   return provider === 'gitlab'
     ? `refs/merge-requests/${number}/head`
     : `refs/pull/${number}/head`
+}
+
+function normalizeWebHost(host: string): string {
+  const lower = host.trim().toLowerCase()
+  if (lower === 'ssh.github.com') return 'github.com'
+  return lower
+}
+
+function safeOriginFromRemote(remote: PrRemoteInfo): string | null {
+  const trimmed = remote.url.trim()
+  if (trimmed === '' || FORBIDDEN_SCHEME_PATTERN.test(trimmed)) return null
+  if (trimmed.includes('://')) {
+    let parsed: URL
+    try {
+      parsed = new URL(trimmed)
+    } catch {
+      return null
+    }
+    const proto = parsed.protocol.toLowerCase()
+    if (!ALLOWED_REMOTE_PROTOCOLS.has(proto)) return null
+    if (proto === 'http:' || proto === 'https:') {
+      return isSafeHttpUrl(parsed.origin) ? parsed.origin : null
+    }
+  } else {
+    // Must match SCP syntax when no scheme separator is present.
+    const scp = /^([^@\s]+@)?([a-zA-Z0-9.-]+):([^/\s].*)$/.exec(trimmed)
+    if (scp === null) return null
+    if (scp[1] === undefined && !(scp[2]?.includes('.') ?? false)) return null
+  }
+  if (remote.host === null) return null
+  const host = normalizeWebHost(remote.host)
+  if (host === '' || !/^[a-z0-9.-]+$/.test(host)) return null
+  const fallback = `https://${host}`
+  return isSafeHttpUrl(fallback) ? fallback : null
+}
+
+function encodeRepoPathSegments(path: string): string | null {
+  const segments = path.split('/').filter(Boolean)
+  if (segments.length === 0) return null
+  for (const segment of segments) {
+    if (segment === '.' || segment === '..') return null
+  }
+  return segments.map(segment => encodeURIComponent(segment)).join('/')
+}
+
+/**
+ * Resolve a classified remote into a safe `{ provider, webBase }` target for
+ * opening commits in the browser. Returns `null` when the remote is not a
+ * supported hosting platform or fails strict `http:` / `https:` URL checks.
+ */
+export function resolveCommitWebTargetFromRemote(remote: PrRemoteInfo): CommitWebTarget | null {
+  if (remote.provider === null || remote.host === null || remote.owner === null || remote.repo === null) {
+    return null
+  }
+  const origin = safeOriginFromRemote(remote)
+  if (origin === null) return null
+  const ownerPath = encodeRepoPathSegments(remote.owner)
+  const repoSegment = encodeRepoPathSegments(remote.repo)
+  if (ownerPath === null || repoSegment === null) return null
+  const webBase = `${origin}/${ownerPath}/${repoSegment}`
+  if (!isSafeHttpUrl(webBase)) return null
+  return { provider: remote.provider, webBase }
+}
+
+/**
+ * Resolve a single Git remote URL into a safe `{ provider, webBase }` target.
+ */
+export function resolveCommitWebTargetFromUrl(
+  remoteUrl: string,
+  forge?: ForgeServiceLike,
+): CommitWebTarget | null {
+  const classified = classifyRemotes([{ name: 'origin', url: remoteUrl }], forge)[0]
+  if (classified === undefined) return null
+  return resolveCommitWebTargetFromRemote(classified)
+}
+
+/**
+ * Pick the best supported remote for browsing commits in the browser:
+ * explicit `preferredRemote` (e.g. a remote branch's remote) > `origin` >
+ * `upstream` > first recognized supported remote.
+ */
+export function resolveRemoteCommitWebTarget(
+  remotes: readonly { name: string; url: string }[],
+  options?: { readonly forge?: ForgeServiceLike; readonly preferredRemote?: string },
+): CommitWebTarget | null {
+  if (remotes.length === 0) return null
+  const classified = classifyRemotes(remotes, options?.forge)
+  const tryName = (name: string | undefined): CommitWebTarget | null => {
+    if (name === undefined || name === '') return null
+    const found = classified.find(remote => remote.name === name)
+    return found === undefined ? null : resolveCommitWebTargetFromRemote(found)
+  }
+  const preferred = tryName(options?.preferredRemote)
+  if (preferred !== null) return preferred
+  const origin = tryName('origin')
+  if (origin !== null) return origin
+  const upstream = tryName('upstream')
+  if (upstream !== null) return upstream
+  for (const remote of classified) {
+    const target = resolveCommitWebTargetFromRemote(remote)
+    if (target !== null) return target
+  }
+  return null
+}
+
+/**
+ * Convenience pure helper: parse a Git remote URL and construct the full
+ * browser commit URL for `oid` (returns `null` for unsupported remotes,
+ * malformed OIDs, or unsafe/non-http(s) URLs).
+ */
+export function buildCommitWebUrlFromRemote(
+  remoteUrl: string,
+  oid: string,
+  forge?: ForgeServiceLike,
+): string | null {
+  const target = resolveCommitWebTargetFromUrl(remoteUrl, forge)
+  if (target === null) return null
+  return buildCommitWebUrl(target, oid)
 }
 
 function originFromRemote(remote: PrRemoteInfo): string {

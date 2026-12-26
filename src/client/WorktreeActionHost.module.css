@@ -189,6 +189,31 @@
   line-height: 18px;
   color: var(--dsw-alias-label-secondary);
   text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.emptyRepoConfirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  text-align: left;
+}
+
+.emptyRepoNote {
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.emptyRepoActions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
 }
 
 .carryOption {

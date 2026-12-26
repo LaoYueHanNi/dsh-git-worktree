@@ -53,10 +53,18 @@ export interface HistoryCommit {
   refs?: CommitRefBadge[]
 }
 
+/** Supported hosting platform base URL for opening commits in the browser. */
+export interface CommitWebTarget {
+  readonly provider: PrProviderKind
+  readonly webBase: string
+}
+
 export interface CommitHistory {
   tip: string | null
   commits: HistoryCommit[]
   next: number | null
+  /** Supported remote web target for opening commits in the browser; absent when no supported remote exists. */
+  commitWebTarget?: CommitWebTarget
 }
 
 /** Distinct `%an` names reachable from a branch tip (or all branches when `all` is true). */
@@ -98,6 +106,11 @@ export const ROUTE_SWITCH = `${ROUTE_PREFIX}/switch`
  * or an explicit start point, with or without checking it out). */
 export const ROUTE_BRANCH = `${ROUTE_PREFIX}/branch`
 
+/** POST ROUTE_PREFIX/initial-commit — create an explicit empty initial commit
+ * (`git commit --allow-empty --only -m "Initial commit" --`) in an unborn
+ * (0-commit) repository without staging or committing any working tree files. */
+export const ROUTE_INITIAL_COMMIT = `${ROUTE_PREFIX}/initial-commit`
+
 /** POST ROUTE_PREFIX/branch-rename — rename a LOCAL branch (refs are
  * repository-wide; worktree HEADs pointing at it follow). */
 export const ROUTE_BRANCH_RENAME = `${ROUTE_PREFIX}/branch-rename`
@@ -130,9 +143,9 @@ export const ROUTE_COMMIT_RESET = `${ROUTE_PREFIX}/commit-reset`
 /** POST ROUTE_PREFIX/tag-create — create a lightweight or annotated tag on a commit. */
 export const ROUTE_TAG_CREATE = `${ROUTE_PREFIX}/tag-create`
 
-/** POST ROUTE_PREFIX/merge-cleanup — fast-forward merge a linked worktree
- * branch into the current checkout, then remove the worktree and delete its
- * branch. */
+/** POST ROUTE_PREFIX/merge-cleanup — merge a linked worktree branch into the
+ * current checkout (`ff-only`, `merge`, or `squash`), then remove the worktree
+ * and delete its local branch. */
 export const ROUTE_MERGE_CLEANUP = `${ROUTE_PREFIX}/merge-cleanup`
 
 /** POST ROUTE_PREFIX/fetch — sync remote-tracking refs (fetch every remote + prune).
@@ -319,6 +332,8 @@ export type RepoStatus =
        * restricted sandbox policy (e.g. `workspace-write`) where external
        * `<repo>/.git` write grants are unsupported. */
       sandboxGitWriteRestricted?: true
+      /** True when HEAD is unborn (e.g. freshly initialized 0-commit repo). */
+      unborn?: true
     }
 
 /**
@@ -354,6 +369,10 @@ export interface CreateWorktreeBody {
    * `repoPath` into the newly created worktree without touching the source
    * working tree. */
   carryChanges?: boolean
+  /** Explicitly fetch the selected base branch's single remote ref before
+   * creating the worktree; abort creation without leaving a partial directory
+   * if the fetch fails. */
+  fetchBase?: boolean
 }
 
 /** POST worktree response body. */
@@ -528,6 +547,20 @@ export interface CreateBranchResult {
   branch: string
 }
 
+/** POST initial-commit request body. */
+export interface InitialCommitBody {
+  /** Any directory inside the unborn git repository. */
+  repoPath: string
+}
+
+/** POST initial-commit response body. */
+export interface InitialCommitResult {
+  /** The newly born branch name (e.g. `main` or `master`). */
+  branch: string
+  /** Full commit OID of the created empty initial commit. */
+  oid: string
+}
+
 /** POST branch-rename request body. */
 export interface RenameBranchBody {
   /** Any directory inside the repository (branch refs are repository-wide). */
@@ -599,23 +632,32 @@ export interface RestoreBranchResult {
   oid: string
 }
 
+/** Merge strategy accepted by POST /merge-cleanup. */
+export type MergeCleanupStrategy = 'ff-only' | 'merge' | 'squash'
+
 /** POST merge-cleanup request body. */
 export interface MergeCleanupBody {
-  /** Current checkout directory (e.g. main worktree) that receives the fast-forward merge. */
+  /** Current checkout directory (e.g. main worktree) that receives the merge. */
   repoPath: string
   /** Linked worktree directory to remove after merge succeeds. */
   worktreePath: string
-  /** Local branch checked out in `worktreePath` to fast-forward merge and delete. */
+  /** Local branch checked out in `worktreePath` to merge and delete. */
   branch: string
+  /** Merge strategy: `'ff-only'` (default), `'merge'` (`--no-ff --no-edit`), or `'squash'` (`--squash` + commit). */
+  strategy?: MergeCleanupStrategy
+  /** Optional commit message used when `strategy === 'squash'`. Omitted/blank uses a plain-text default built from pending commit subjects. */
+  commitMessage?: string
 }
 
 /** POST merge-cleanup response body. */
 export interface MergeCleanupResult {
   /** Always true on 200. */
   merged: true
+  /** Strategy actually executed. */
+  strategy?: MergeCleanupStrategy
   /** The merged worktree branch. */
   branch: string
-  /** Target branch in `repoPath` that received the fast-forward merge. */
+  /** Target branch in `repoPath` that received the merge. */
   targetBranch: string
   /** The removed linked worktree directory path. */
   path: string
@@ -811,6 +853,8 @@ export interface WorkspaceGitFacts {
   main: boolean
   /** Optional base branch recorded when this linked worktree was created from another branch. */
   baseBranch?: string
+  /** Unfinished Git operation occupying this checkout (low-cost fs probe), when present. */
+  inProgressOp?: UpdateInProgressOp
 }
 
 /** POST group request body. */
@@ -832,9 +876,14 @@ export interface InspectWorktreeBody {
   /** When true, also check whether the worktree's checked-out branch is
    * already merged into the main repository HEAD. */
   includeMerged?: boolean
+  /** When true, also probe fast-forward eligibility and pending commit
+   * subjects relative to `targetPath` (defaulting to the main checkout). */
+  includeMergePreview?: boolean
+  /** Optional target checkout directory for `includeMergePreview` (absolute). */
+  targetPath?: string
 }
 
-/** POST inspect response body — the facts the remove-confirm dialog shows. */
+/** POST inspect response body — the facts the remove-confirm and merge-cleanup dialogs show. */
 export interface InspectWorktreeResult {
   /** Uncommitted changes in the directory (staged + unstaged + untracked
    * file rows of `git status --porcelain`). */
@@ -846,6 +895,19 @@ export interface InspectWorktreeResult {
   /** Present when `includeMerged: true` was requested and the branch merge
    * state relative to the main repository HEAD could be determined. */
   merged?: boolean
+  /** Unfinished merge/rebase/cherry-pick/revert occupying this worktree, when present. */
+  inProgressOp?: UpdateInProgressOp
+  /** True when `git status --porcelain` reports unmerged/conflicted paths. */
+  conflicted?: true
+  /** Present when `includeMergePreview: true`: whether target HEAD is an
+   * ancestor of this worktree branch (`git merge --ff-only` will not diverge). */
+  canFastForward?: boolean
+  /** Present when `includeMergePreview: true`: pending commit subjects in
+   * chronological order (`targetHead..branch`), bounded for preview/prefill. */
+  pendingCommits?: string[]
+  /** Present when `includeMergePreview: true`: total pending commit count in
+   * `targetHead..branch`. */
+  pendingCommitCount?: number
 }
 
 /** POST remove request body. */
@@ -928,6 +990,8 @@ export interface WorktreeScanEntry {
    * worktree management is enabled), `legacy` = inside the historical central
    * storage root. */
   source: 'legacy' | 'project' | 'official'
+  /** Unfinished Git operation occupying this worktree (low-cost fs probe), when present. */
+  inProgressOp?: UpdateInProgressOp
 }
 
 /** POST worktrees-all response body — one entry per DIRECT child of each
@@ -1006,6 +1070,8 @@ export interface DeferredWorktreeSpec {
   readonly random?: boolean
   /** Copy current uncommitted changes from `repoPath` into the new worktree. */
   readonly carryChanges?: boolean
+  /** Explicitly fetch the selected base branch's remote ref before creating. */
+  readonly fetchBase?: boolean
   /** Present when this deferred slot checks out or enters a PR/MR worktree on the first turn. */
   readonly pr?: DeferredPrCheckoutSpec
 }
@@ -1059,6 +1125,7 @@ export interface ArmDeferredWorktreeBody {
   readonly name?: string
   readonly random?: boolean
   readonly carryChanges?: boolean
+  readonly fetchBase?: boolean
   readonly pr?: DeferredPrCheckoutSpec
 }
 

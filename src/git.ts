@@ -9,9 +9,9 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync, realpathSync } from 'node:fs'
 import { appendFile, copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path'
-import { generateRandomBranchName, localBranchName } from './normalize.js'
+import { buildDefaultSquashMessage, generateRandomBranchName, localBranchName } from './normalize.js'
 import { stripProgress } from './progress.js'
-import type { BranchEntry, BranchIntegrateMode, CheckoutFailureDetails, CommitResetMode, SwitchStrategy, UpdateFailureDetails, UpdateFailureSource, UpdateInProgressOp, UpdateStrategy, WorktreeEntry, WorkspaceGitFacts } from './wire.js'
+import type { BranchEntry, BranchIntegrateMode, CheckoutFailureDetails, CommitResetMode, MergeCleanupStrategy, SwitchStrategy, UpdateFailureDetails, UpdateFailureSource, UpdateInProgressOp, UpdateStrategy, WorktreeEntry, WorkspaceGitFacts } from './wire.js'
 
 /** One process result as the seam reports it. */
 export interface ExecResult {
@@ -86,6 +86,8 @@ export interface RepoFacts {
   main: boolean
   /** Branch checked out by the queried directory. */
   currentBranch: string
+  /** True when HEAD is unborn (0 commits on current branch / freshly git init). */
+  unborn?: true
   branches: BranchEntry[]
   worktrees: WorktreeEntry[]
 }
@@ -350,16 +352,44 @@ function isMainWorktree(toplevel: string, gitDir: string): boolean {
  * these flags is the difference between one round trip and three. */
 const REV_PARSE_FACTS = ['rev-parse', '--show-toplevel', '--git-common-dir', '--abbrev-ref', 'HEAD'] as const
 
-export async function probeRepo(exec: Exec, path: string, dirExists: DirExists = fsDirExists): Promise<RepoFacts | undefined> {
-  const probed = await gitMaybe(exec, path, REV_PARSE_FACTS)
-  if (probed === undefined) return undefined
-  const [top = '', common = '', branchName = ''] = probed.split('\n').map(line => line.trim())
+/**
+ * Parse the single `REV_PARSE_FACTS` invocation, distinguishing three states
+ * without spawning an extra git process on non-git directories:
+ * - Normal repo (`code === 0`): returns `{ top, common, branchName, unborn: false }`.
+ * - Unborn HEAD / 0-commit repo (`code !== 0`, e.g. fresh `git init`): git
+ *   already prints `<toplevel>\n<commonDir>` to stdout before failing on
+ *   `--abbrev-ref HEAD` (`ambiguous argument 'HEAD'` / `unknown revision`).
+ * - Outside any git repo or git error: returns `undefined` in one spawn.
+ */
+function parseRevParseFacts(result: ExecResult): { top: string; common: string; branchName: string; unborn: boolean } | undefined {
+  const lines = result.stdout.split('\n').map(line => line.trim())
+  const top = lines[0] ?? ''
+  const common = lines[1] ?? ''
+  const branchName = lines[2] ?? ''
+  if (result.code === 0) {
+    if (top === '' || common === '') return undefined
+    return { top, common, branchName, unborn: false }
+  }
   if (top === '' || common === '') return undefined
+  if (/not a git repository/i.test(result.stderr)) return undefined
+  if (!/unknown revision|ambiguous argument 'HEAD'|bad revision/i.test(result.stderr)) return undefined
+  return { top, common, branchName: 'HEAD', unborn: true }
+}
+
+export async function probeRepo(exec: Exec, path: string, dirExists: DirExists = fsDirExists): Promise<RepoFacts | undefined> {
+  const res = await exec('git', REV_PARSE_FACTS, { cwd: path })
+  const parsed = parseRevParseFacts(res)
+  if (parsed === undefined) return undefined
+  let branchName = parsed.branchName
+  if (parsed.unborn) {
+    const symBranch = (await gitMaybe(exec, path, ['symbolic-ref', '--short', 'HEAD']))?.trim() ?? ''
+    if (symBranch !== '') branchName = symBranch
+  }
   // repoName comes from the shared .git location: a linked worktree's own
   // toplevel would name the branch folder, not the repository. Both git
   // outputs carry forward slashes on Windows — normalize every derived path.
-  const toplevel = normalize(top)
-  const gitDir = normalize(resolve(path, common))
+  const toplevel = normalize(parsed.top)
+  const gitDir = normalize(resolve(path, parsed.common))
   // Main worktree, not the queried directory: a linked worktree's
   // `--show-toplevel` is its own folder, which `git worktree remove` then
   // destroys (including `.git`). Later `worktree list` / `worktree prune`
@@ -380,6 +410,7 @@ export async function probeRepo(exec: Exec, path: string, dirExists: DirExists =
     // `--abbrev-ref HEAD` prints the synthetic `HEAD` when detached or unborn,
     // which is the same answer an empty `branch --show-current` used to map to.
     currentBranch: branchName === '' || branchName === 'HEAD' ? 'HEAD' : branchName,
+    ...(parsed.unborn ? { unborn: true as const } : {}),
     branches,
     // A stale registration (directory removed behind git's back) must not
     // reach the UI as a real worktree — it would disable branch rows for a
@@ -995,6 +1026,58 @@ export async function deleteRemoteBranch(
   return { remote, branch, fullName: `${remote}/${branch}` }
 }
 
+/** Preview facts for merging a local branch into a target checkout. */
+export interface MergePreviewInfo {
+  /** True when target HEAD is an ancestor of `branch` (`--ff-only` can succeed without divergence). */
+  canFastForward: boolean
+  /** Pending commit subjects in chronological order (`targetHead..branch`), bounded to 50 entries. */
+  pendingCommits: string[]
+  /** Total pending commit count in `targetHead..branch`. */
+  pendingCommitCount: number
+}
+
+const MERGE_PREVIEW_MAX_COMMITS = 50
+
+/**
+ * Inspect whether `branch` can fast-forward `targetDir`'s HEAD and collect its
+ * pending commit subjects (`HEAD..refs/heads/<branch>`) for squash prefill.
+ */
+export async function inspectMergePreview(
+  exec: Exec,
+  targetDir: string,
+  branch: string,
+): Promise<MergePreviewInfo | undefined> {
+  const targetHead = (await safeGitMaybe(exec, targetDir, ['rev-parse', '--verify', 'HEAD']))?.trim()
+  if (targetHead === undefined || targetHead === '') return undefined
+  const branchRef = `refs/heads/${branch}`
+  const [ancestorRes, countRaw, logRaw] = await Promise.all([
+    exec('git', ['merge-base', '--is-ancestor', targetHead, branchRef], { cwd: targetDir }),
+    safeGitMaybe(exec, targetDir, ['rev-list', '--count', `${targetHead}..${branchRef}`]),
+    safeGitMaybe(exec, targetDir, ['log', '--reverse', `--max-count=${String(MERGE_PREVIEW_MAX_COMMITS)}`, '--format=%s', `${targetHead}..${branchRef}`]),
+  ])
+  let canFastForward: boolean
+  if (ancestorRes.code === 0) {
+    canFastForward = true
+  } else if (!/\b(?:fatal|error|not a valid object|not a git repository)\b/i.test(ancestorRes.stderr)) {
+    canFastForward = false
+  } else {
+    return undefined
+  }
+  const pendingCommits = (logRaw ?? '')
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => line !== '')
+  const parsedCount = countRaw === undefined ? Number.NaN : Number(countRaw.trim())
+  const pendingCommitCount = Number.isFinite(parsedCount) && parsedCount >= 0
+    ? parsedCount
+    : pendingCommits.length
+  return {
+    canFastForward,
+    pendingCommits,
+    pendingCommitCount,
+  }
+}
+
 /**
  * Fast-forward merge `branch` into the current checkout at `toplevel`.
  * Uses `--ff-only` so diverged histories or dirty conflicts abort cleanly
@@ -1005,14 +1088,134 @@ export async function fastForwardMergeBranch(
   toplevel: string,
   branch: string,
 ): Promise<{ targetBranch: string; before: string; after: string }> {
+  const result = await mergeBranchForCleanup(exec, toplevel, branch, { strategy: 'ff-only' })
+  return { targetBranch: result.targetBranch, before: result.before, after: result.after }
+}
+
+/** Options controlling {@link mergeBranchForCleanup}. */
+export interface MergeCleanupOptions {
+  /** Merge strategy (`ff-only` default, `merge` (`--no-ff --no-edit`), or `squash` (`--squash` + commit)). */
+  strategy?: MergeCleanupStrategy
+  /** Optional commit message for `strategy === 'squash'`. */
+  commitMessage?: string
+  /** Filesystem existence seam for probing conflict state in tests. */
+  pathExists?: (path: string) => boolean
+}
+
+/**
+ * Merge local `branch` into the current checkout at `toplevel` for the
+ * merge-and-cleanup workflow.
+ * - `ff-only`: strict `git merge --ff-only` (leaves working tree untouched on divergence).
+ * - `merge`: `git merge --no-ff --no-edit` (preserves conflict state & raises {@link UpdateRecoveryError} on conflict).
+ * - `squash`: `git merge --squash` + `git commit` with `commitMessage` (or plain-text default
+ *   built from pending commit subjects); preserves conflict state & `.git/SQUASH_MSG` and raises
+ *   {@link UpdateRecoveryError} on conflict.
+ */
+export async function mergeBranchForCleanup(
+  exec: Exec,
+  toplevel: string,
+  branch: string,
+  options: MergeCleanupOptions = {},
+): Promise<{ targetBranch: string; before: string; after: string; strategy: MergeCleanupStrategy }> {
+  const strategy: MergeCleanupStrategy = options.strategy ?? 'ff-only'
+  const pathExists = options.pathExists ?? existsSync
+
+  const existingOp = await detectInProgressUpdateOp(exec, toplevel, pathExists)
+  if (existingOp !== undefined) {
+    const ctx = await inspectIntegrateContext(exec, toplevel, branch, pathExists)
+    throw new UpdateRecoveryError(
+      `A git ${existingOp} is already in progress; resolve conflicts or abort before continuing.`,
+      buildFailureDetails('in_progress', ctx, { source: 'integrate', operation: existingOp }),
+      409,
+    )
+  }
+
   const before = (await git(exec, toplevel, ['rev-parse', 'HEAD'])).trim()
   const targetBranch = (await gitMaybe(exec, toplevel, ['branch', '--show-current']))?.trim() ?? ''
   if (targetBranch === '') {
-    throw new GitError(['merge', '--ff-only', branch], 1, 'HEAD is detached; switch to a local branch before merging')
+    throw new GitError(['merge', strategy, branch], 1, 'HEAD is detached; switch to a local branch before merging')
   }
-  await git(exec, toplevel, ['merge', '--ff-only', `refs/heads/${branch}`])
+
+  const branchRef = `refs/heads/${branch}`
+
+  if (strategy === 'ff-only') {
+    await git(exec, toplevel, ['merge', '--ff-only', branchRef])
+    const after = (await git(exec, toplevel, ['rev-parse', 'HEAD'])).trim()
+    return { targetBranch, before, after, strategy }
+  }
+
+  if (strategy === 'merge') {
+    try {
+      await git(
+        exec,
+        toplevel,
+        ['-c', 'core.editor=:', 'merge', '--no-ff', '--no-edit', branchRef],
+        { GIT_EDITOR: 'true' },
+      )
+    } catch (error) {
+      if (!(error instanceof GitError)) throw error
+      const ctx = await inspectIntegrateContext(exec, toplevel, branch, pathExists)
+      if (ctx.inProgressOp !== undefined || ctx.conflictedFiles.length > 0) {
+        throw new UpdateRecoveryError(
+          error.message,
+          buildFailureDetails('conflict', ctx, { source: 'integrate', operation: ctx.inProgressOp ?? 'merge' }),
+          409,
+        )
+      }
+      throw error
+    }
+    const after = (await git(exec, toplevel, ['rev-parse', 'HEAD'])).trim()
+    return { targetBranch, before, after, strategy }
+  }
+
+  // Squash strategy: refuse tracked uncommitted edits in the target checkout
+  // before squashing so unrelated staged/unstaged work is never folded into
+  // the squash commit or mixed into a conflict state.
+  const trackedStatus = await safeGitMaybe(exec, toplevel, ['status', '--porcelain', '--untracked-files=no'])
+  if (trackedStatus !== undefined && trackedStatus.split(/\r?\n/).some(line => line.trim() !== '')) {
+    throw new GitError(
+      ['merge', '--squash', branchRef],
+      1,
+      'Your local changes to tracked files would be overwritten by merge. Please commit or stash them before you merge.',
+    )
+  }
+
+  let message = options.commitMessage?.trim() ?? ''
+  if (message === '') {
+    const preview = await inspectMergePreview(exec, toplevel, branch)
+    message = buildDefaultSquashMessage(branch, preview?.pendingCommits ?? [], preview?.pendingCommitCount)
+  }
+
+  const gitDir = await resolveGitDirFromFs(toplevel)
+  const squashMsgPath = gitDir === undefined ? undefined : join(gitDir, 'SQUASH_MSG')
+
+  try {
+    await git(exec, toplevel, ['merge', '--squash', branchRef])
+  } catch (error) {
+    if (!(error instanceof GitError)) throw error
+    const ctx = await inspectIntegrateContext(exec, toplevel, branch, pathExists)
+    if (ctx.conflictedFiles.length > 0 || ctx.inProgressOp !== undefined) {
+      if (squashMsgPath !== undefined) {
+        await writeFile(squashMsgPath, `${message}\n`, 'utf8').catch(() => {})
+      }
+      throw new UpdateRecoveryError(
+        error.message,
+        buildFailureDetails('conflict', ctx, { source: 'integrate', operation: 'merge' }),
+        409,
+      )
+    }
+    throw error
+  }
+
+  const diffCached = await exec('git', ['diff', '--cached', '--quiet'], { cwd: toplevel })
+  if (diffCached.code !== 0) {
+    await git(exec, toplevel, ['commit', '-m', message])
+  }
+  if (squashMsgPath !== undefined) {
+    await rm(squashMsgPath, { force: true }).catch(() => {})
+  }
   const after = (await git(exec, toplevel, ['rev-parse', 'HEAD'])).trim()
-  return { targetBranch, before, after }
+  return { targetBranch, before, after, strategy }
 }
 
 /**
@@ -1161,6 +1364,213 @@ export async function runPostCreateCommand(
       finish(undefined)
     })
   })
+}
+
+/** Timeout for targeted single-branch pre-create remote fetch. */
+export const FETCH_BASE_TIMEOUT_MS = 30_000
+
+/** Resolved remote tracking target for targeted pre-create base fetch. */
+export type BaseRemoteTarget =
+  | {
+      readonly kind: 'remote'
+      readonly remote: string
+      readonly remoteBranch: string
+      readonly trackingRef: string
+    }
+  | {
+      readonly kind: 'local'
+      readonly localBranch: string
+      readonly remote: string
+      readonly remoteBranch: string
+      readonly trackingRef: string
+    }
+
+/**
+ * Resolve a worktree base branch display name to a single remote branch + local
+ * tracking ref suitable for targeted pre-create fetching:
+ * - Remote branch (`<remote>/<branch>`): fetches that exact remote branch into
+ *   `refs/remotes/<remote>/<branch>`.
+ * - Local branch with a configured remote upstream (`branch.<name>.remote` +
+ *   `branch.<name>.merge`): fetches its upstream branch into its tracking ref.
+ * - Pure local branch without upstream, detached `HEAD`, or commit OID: returns
+ *   `undefined` so creation proceeds cleanly without network calls.
+ */
+export async function resolveBaseRemoteTarget(
+  exec: Exec,
+  repoRoot: string,
+  branch: string,
+): Promise<BaseRemoteTarget | undefined> {
+  const trimmed = branch.trim()
+  if (trimmed === '' || trimmed === 'HEAD' || trimmed.startsWith('-') || trimmed.includes('\0')) return undefined
+  const remotesRaw = await gitMaybe(exec, repoRoot, ['remote'])
+  const remotes = (remotesRaw ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  if (remotes.length === 0) return undefined
+
+  const hasLocal = (await gitMaybe(exec, repoRoot, ['for-each-ref', `refs/heads/${trimmed}`, '--format=%(refname:short)']))?.trim() === trimmed
+  if (hasLocal) {
+    const [remoteRaw, mergeRaw, upstreamRefRaw] = await Promise.all([
+      gitMaybe(exec, repoRoot, ['config', '--get', `branch.${trimmed}.remote`]),
+      gitMaybe(exec, repoRoot, ['config', '--get', `branch.${trimmed}.merge`]),
+      gitMaybe(exec, repoRoot, ['for-each-ref', `refs/heads/${trimmed}`, '--format=%(upstream)']),
+    ])
+    const remote = remoteRaw?.trim() ?? ''
+    const merge = mergeRaw?.trim() ?? ''
+    if (remote === '' || remote === '.' || remote.startsWith('-') || !remotes.includes(remote)) return undefined
+    if (!merge.startsWith('refs/heads/')) return undefined
+    const remoteBranch = merge.slice('refs/heads/'.length)
+    if (remoteBranch === '' || remoteBranch === 'HEAD' || remoteBranch.startsWith('-') || remoteBranch.includes('\0') || /\s/.test(remoteBranch)) {
+      return undefined
+    }
+    const configuredUpstream = upstreamRefRaw?.trim() ?? ''
+    const trackingRef = configuredUpstream.startsWith('refs/remotes/') && !/\s/.test(configuredUpstream) && !configuredUpstream.includes('\0')
+      ? configuredUpstream
+      : `refs/remotes/${remote}/${remoteBranch}`
+    return {
+      kind: 'local',
+      localBranch: trimmed,
+      remote,
+      remoteBranch,
+      trackingRef,
+    }
+  }
+
+  const parsed = parseRemoteBranchName(remotes, trimmed)
+  if (parsed === null || /\s/.test(parsed.branch)) return undefined
+  const trackingRef = `refs/remotes/${parsed.remote}/${parsed.branch}`
+  const remoteRefExists = (await gitMaybe(exec, repoRoot, ['for-each-ref', trackingRef, '--format=%(refname)']))?.trim() === trackingRef
+  if (!remoteRefExists) return undefined
+  return {
+    kind: 'remote',
+    remote: parsed.remote,
+    remoteBranch: parsed.branch,
+    trackingRef,
+  }
+}
+
+/**
+ * Execute a targeted, single-branch remote fetch strictly via argv array with
+ * timeout and non-interactive protection:
+ * `git fetch --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-maintenance <remote> +refs/heads/<branch>:<ref>`
+ *
+ * Throws {@link GitError} (including remote + URL header for plain-language UI
+ * diagnostics) or {@link CancelledError} on failure so worktree creation aborts
+ * cleanly before creating any directory.
+ */
+export async function fetchBaseBranchRef(
+  exec: Exec,
+  repoRoot: string,
+  target: BaseRemoteTarget,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) throw new CancelledError()
+  if (
+    target.remote === ''
+    || target.remote.startsWith('-')
+    || /\s/.test(target.remote)
+    || target.remote.includes('\0')
+    || target.remoteBranch === ''
+    || target.remoteBranch.startsWith('-')
+    || /\s/.test(target.remoteBranch)
+    || target.remoteBranch.includes('\0')
+    || !target.trackingRef.startsWith('refs/remotes/')
+    || /\s/.test(target.trackingRef)
+    || target.trackingRef.includes('\0')
+  ) {
+    throw new GitError(['fetch'], 1, `fatal: invalid base remote target "${target.remote}/${target.remoteBranch}"`)
+  }
+  const refspec = `+refs/heads/${target.remoteBranch}:${target.trackingRef}`
+  const args = [
+    'fetch',
+    '--no-tags',
+    '--no-recurse-submodules',
+    '--no-write-fetch-head',
+    '--no-auto-maintenance',
+    target.remote,
+    refspec,
+  ] as const
+  const result = await exec('git', args, {
+    cwd: repoRoot,
+    nonInteractive: true,
+    timeoutMs: FETCH_BASE_TIMEOUT_MS,
+    ...(signal === undefined ? {} : { signal }),
+  })
+  if (result.cancelled) throw new CancelledError()
+  if (result.code !== 0) {
+    const url = await remoteUrl(exec, repoRoot, target.remote)
+    const detail = stripProgress(result.stderr).trim()
+    throw new GitError(args, result.code, `remote "${target.remote}" (url: ${url})\n${detail}`)
+  }
+}
+
+/**
+ * Decide the effective start ref after {@link fetchBaseBranchRef} updated
+ * `target.trackingRef`:
+ * - Remote branch: `branch` already resolves to `target.trackingRef`.
+ * - Local branch + `cutout`: keep `target.localBranch` when it already contains
+ *   `target.trackingRef` (preserving local ahead commits); otherwise start the
+ *   cutout from `target.trackingRef` so the new branch gets the latest upstream
+ *   tip without touching the main checkout.
+ * - Local branch without `cutout`: if the local branch is not checked out in
+ *   any worktree and is an ancestor of `target.trackingRef` (lossless fast-
+ *   forward), advance `refs/heads/<local>` via CAS `update-ref` before adding
+ *   the worktree. Diverged local branches are never overwritten.
+ */
+export async function prepareFetchedBase(
+  exec: Exec,
+  repoRoot: string,
+  branch: string,
+  target: BaseRemoteTarget,
+  cutout: boolean,
+  dirExists: DirExists = fsDirExists,
+): Promise<string> {
+  if (target.kind === 'remote') return branch
+  const localRef = `refs/heads/${target.localBranch}`
+  if (cutout) {
+    const localAheadOrEqual = (await exec('git', ['merge-base', '--is-ancestor', target.trackingRef, localRef], { cwd: repoRoot })).code === 0
+    return localAheadOrEqual ? target.localBranch : target.trackingRef
+  }
+  const worktrees = await listWorktrees(exec, repoRoot)
+  const checkedOut = worktrees.some(w => w.branch === target.localBranch && dirExists(w.path))
+  if (!checkedOut) {
+    const canFastForward = (await exec('git', ['merge-base', '--is-ancestor', localRef, target.trackingRef], { cwd: repoRoot })).code === 0
+    if (canFastForward) {
+      const [oldOidRaw, newOidRaw] = await Promise.all([
+        gitMaybe(exec, repoRoot, ['rev-parse', '--verify', localRef]),
+        gitMaybe(exec, repoRoot, ['rev-parse', '--verify', target.trackingRef]),
+      ])
+      const oldOid = oldOidRaw?.trim() ?? ''
+      const newOid = newOidRaw?.trim() ?? ''
+      if (oldOid !== '' && newOid !== '' && oldOid !== newOid) {
+        await git(exec, repoRoot, ['update-ref', localRef, newOid, oldOid])
+      }
+    }
+  }
+  return branch
+}
+
+/**
+ * Create an explicit empty initial commit (`git commit --allow-empty --only -m
+ * "Initial commit" --`) in a freshly initialized (unborn HEAD) repository.
+ * Refuses if HEAD already resolves to a commit, and `--only --` guarantees
+ * neither staged nor untracked working-tree files are ever added or committed.
+ */
+export async function createInitialEmptyCommit(
+  exec: Exec,
+  toplevel: string,
+): Promise<{ branch: string; oid: string }> {
+  const existingHead = await gitMaybe(exec, toplevel, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+  if (existingHead !== undefined && existingHead.trim() !== '') {
+    throw new GitError(['commit', '--allow-empty'], 1, 'repository already has commits')
+  }
+  await git(exec, toplevel, ['commit', '--allow-empty', '--only', '-m', 'Initial commit', '--'])
+  const [branchRaw, oidRaw] = await Promise.all([
+    gitMaybe(exec, toplevel, ['branch', '--show-current']),
+    git(exec, toplevel, ['rev-parse', 'HEAD']),
+  ])
+  return {
+    branch: branchRaw?.trim() || 'HEAD',
+    oid: oidRaw.trim(),
+  }
 }
 
 /**
@@ -1347,6 +1757,42 @@ async function resolveGitDirFromFs(cwd: string): Promise<string | undefined> {
   }
 }
 
+function detectInProgressOpInGitDir(
+  gitDir: string,
+  pathExists: (path: string) => boolean = existsSync,
+): UpdateInProgressOp | undefined {
+  if (
+    pathExists(join(gitDir, 'rebase-merge'))
+    || pathExists(join(gitDir, 'rebase-apply'))
+    || pathExists(join(gitDir, 'REBASE_HEAD'))
+  ) {
+    return 'rebase'
+  }
+  if (pathExists(join(gitDir, 'MERGE_HEAD')) || pathExists(join(gitDir, 'SQUASH_MSG'))) {
+    return 'merge'
+  }
+  if (pathExists(join(gitDir, 'CHERRY_PICK_HEAD'))) {
+    return 'cherry-pick'
+  }
+  if (pathExists(join(gitDir, 'REVERT_HEAD'))) {
+    return 'revert'
+  }
+  return undefined
+}
+
+/**
+ * Low-cost filesystem probe for an unfinished merge/rebase/cherry-pick/revert
+ * in a worktree's own gitdir (zero git spawns).
+ */
+export async function detectWorktreeInProgressOp(
+  cwd: string,
+  pathExists: (path: string) => boolean = existsSync,
+): Promise<UpdateInProgressOp | undefined> {
+  const gitDir = await resolveGitDirFromFs(cwd)
+  if (gitDir === undefined) return undefined
+  return detectInProgressOpInGitDir(gitDir, pathExists)
+}
+
 /**
  * Detect whether `cwd`'s git directory currently holds an unfinished merge or
  * rebase (works for both main checkouts and linked worktrees with zero git
@@ -1364,19 +1810,7 @@ export async function detectInProgressUpdateOp(
     if (raw !== undefined && raw !== '') gitDir = resolve(cwd, raw)
   }
   if (gitDir === undefined) return undefined
-  if (pathExists(join(gitDir, 'rebase-merge')) || pathExists(join(gitDir, 'rebase-apply'))) {
-    return 'rebase'
-  }
-  if (pathExists(join(gitDir, 'MERGE_HEAD'))) {
-    return 'merge'
-  }
-  if (pathExists(join(gitDir, 'CHERRY_PICK_HEAD'))) {
-    return 'cherry-pick'
-  }
-  if (pathExists(join(gitDir, 'REVERT_HEAD'))) {
-    return 'revert'
-  }
-  return undefined
+  return detectInProgressOpInGitDir(gitDir, pathExists)
 }
 
 /** List unmerged (conflicted) file paths in the working tree. */
@@ -1763,6 +2197,26 @@ export async function updateBranch(
 }
 
 /**
+ * Resolve `.git/SQUASH_MSG` when the checkout holds an unfinished
+ * `git merge --squash` (no `MERGE_HEAD`, `SQUASH_MSG` present).
+ */
+async function resolveSquashMsgPath(
+  exec: Exec,
+  cwd: string,
+  pathExists: (path: string) => boolean = existsSync,
+): Promise<string | undefined> {
+  let gitDir = await resolveGitDirFromFs(cwd)
+  if (gitDir === undefined) {
+    const raw = (await safeGitMaybe(exec, cwd, ['rev-parse', '--git-dir']))?.trim()
+    if (raw !== undefined && raw !== '') gitDir = resolve(cwd, raw)
+  }
+  if (gitDir === undefined) return undefined
+  if (pathExists(join(gitDir, 'MERGE_HEAD'))) return undefined
+  const squashPath = join(gitDir, 'SQUASH_MSG')
+  return pathExists(squashPath) ? squashPath : undefined
+}
+
+/**
  * Abort an in-progress merge or rebase in `cwd` and restore the pre-sync state.
  * @param exec - executor seam.
  * @param cwd - worktree directory holding the unfinished operation.
@@ -1779,6 +2233,15 @@ export async function abortUpdate(
   const operation = detected ?? expectedOp
   if (operation === undefined) {
     throw new Error('No merge, rebase, cherry-pick, or revert is currently in progress')
+  }
+  if (operation === 'merge') {
+    const squashMsgPath = await resolveSquashMsgPath(exec, cwd, pathExists)
+    if (squashMsgPath !== undefined) {
+      await git(exec, cwd, ['reset', '--merge'])
+      await rm(squashMsgPath, { force: true }).catch(() => {})
+      const branch = (await gitMaybe(exec, cwd, ['branch', '--show-current']))?.trim() ?? ''
+      return { aborted: true, operation, branch }
+    }
   }
   await git(exec, cwd, [operation, '--abort'])
   const branch = (await gitMaybe(exec, cwd, ['branch', '--show-current']))?.trim() ?? ''
@@ -1899,13 +2362,25 @@ export async function continueUpdate(
     )
   }
 
-  const args = operation === 'rebase'
-    ? ['-c', 'core.editor=:', '-c', 'sequence.editor=:', 'rebase', '--continue']
-    : operation === 'cherry-pick'
-      ? ['-c', 'core.editor=:', 'cherry-pick', '--continue']
-      : operation === 'revert'
-        ? ['-c', 'core.editor=:', 'revert', '--continue']
-        : ['-c', 'core.editor=:', 'commit', '--no-edit']
+  const squashMsgPath = operation === 'merge'
+    ? await resolveSquashMsgPath(exec, cwd, pathExists)
+    : undefined
+
+  let args: string[]
+  if (squashMsgPath !== undefined) {
+    const msgText = (await readFile(squashMsgPath, 'utf8').catch(() => '')).trim()
+    args = msgText !== ''
+      ? ['-c', 'core.editor=:', 'commit', '-F', squashMsgPath]
+      : ['-c', 'core.editor=:', 'commit', '-m', 'Squash merge']
+  } else {
+    args = operation === 'rebase'
+      ? ['-c', 'core.editor=:', '-c', 'sequence.editor=:', 'rebase', '--continue']
+      : operation === 'cherry-pick'
+        ? ['-c', 'core.editor=:', 'cherry-pick', '--continue']
+        : operation === 'revert'
+          ? ['-c', 'core.editor=:', 'revert', '--continue']
+          : ['-c', 'core.editor=:', 'commit', '--no-edit']
+  }
 
   try {
     await git(exec, cwd, args, { GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' })
@@ -1920,6 +2395,10 @@ export async function continueUpdate(
       )
     }
     throw error
+  }
+
+  if (squashMsgPath !== undefined) {
+    await rm(squashMsgPath, { force: true }).catch(() => {})
   }
 
   const branch = (await gitMaybe(exec, cwd, ['branch', '--show-current']))?.trim() ?? ''
@@ -2086,30 +2565,61 @@ export function isAbsoluteDir(value: string): boolean {
   return value.trim() !== '' && isAbsolute(value)
 }
 
+/** Git status --porcelain XY codes representing unmerged (conflicted) index entries. */
+const PORCELAIN_UNMERGED_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'])
+
+/** Whether `git status --porcelain` output contains any unmerged/conflicted entry. */
+export function hasPorcelainConflict(statusOutput: string): boolean {
+  for (const rawLine of statusOutput.split(/\r?\n/)) {
+    if (rawLine.length < 2) continue
+    if (PORCELAIN_UNMERGED_CODES.has(rawLine.slice(0, 2))) return true
+  }
+  return false
+}
+
 /** Pre-delete facts of one worktree directory, for the remove-confirm dialog. */
 export interface WorktreeInspect {
   /** Uncommitted-change file rows (`git status --porcelain` line count). */
   dirty: number
   /** Commits ahead of the branch's upstream; undefined when no upstream. */
   ahead: number | undefined
+  /** Unfinished merge/rebase/cherry-pick/revert detected in the worktree gitdir. */
+  inProgressOp?: UpdateInProgressOp
+  /** True when `git status --porcelain` reports unmerged/conflicted entries. */
+  conflicted?: true
 }
 
 /**
  * Inspect one worktree directory for removal: how many files carry
- * uncommitted changes (those ARE lost with the folder), and how many commits
+ * uncommitted changes (those ARE lost with the folder), how many commits
  * the checked-out branch leads its upstream by (informational only — the
- * branch ref survives `worktree remove`, so those are kept).
+ * branch ref survives `worktree remove`, so those are kept), and whether a
+ * merge/rebase/cherry-pick/revert or conflict is active (zero extra git spawns).
  * @param exec - executor seam.
  * @param worktreePath - the worktree directory (absolute).
+ * @param pathExists - optional filesystem existence seam for testing gitdir probes.
  */
-export async function inspectWorktree(exec: Exec, worktreePath: string): Promise<WorktreeInspect> {
-  const status = await git(exec, worktreePath, ['status', '--porcelain'])
+export async function inspectWorktree(
+  exec: Exec,
+  worktreePath: string,
+  pathExists: (path: string) => boolean = existsSync,
+): Promise<WorktreeInspect> {
+  const [status, inProgressOp] = await Promise.all([
+    git(exec, worktreePath, ['status', '--porcelain']),
+    detectWorktreeInProgressOp(worktreePath, pathExists),
+  ])
   const dirty = status.split('\n').filter(line => line.trim() !== '').length
+  const conflicted = hasPorcelainConflict(status)
   // No upstream (local-only branch) fails the rev-list — that is a normal
   // answer, not an error: ahead stays undefined.
   const aheadOut = await gitMaybe(exec, worktreePath, ['rev-list', '--count', '@{u}..HEAD'])
   const parsed = aheadOut === undefined ? Number.NaN : Number(aheadOut.trim())
-  return { dirty, ahead: Number.isFinite(parsed) ? parsed : undefined }
+  return {
+    dirty,
+    ahead: Number.isFinite(parsed) ? parsed : undefined,
+    ...(inProgressOp === undefined ? {} : { inProgressOp }),
+    ...(conflicted ? { conflicted: true as const } : {}),
+  }
 }
 
 /**
@@ -2207,13 +2717,10 @@ export async function removeWorktree(
  * binary surfaces the same way — a non-zero exit through the seam).
  */
 export async function probeWorkspaceGit(exec: Exec, path: string): Promise<WorkspaceGitFacts | undefined> {
-  const out = await gitMaybe(exec, path, REV_PARSE_FACTS)
-  if (out === undefined) return undefined
-  const lines = out.split('\n').map(line => line.trim())
-  const top = lines[0] ?? ''
-  const commonDir = lines[1] ?? ''
-  const branchName = lines[2] ?? ''
-  if (top === '' || commonDir === '') return undefined
+  const res = await exec('git', REV_PARSE_FACTS, { cwd: path })
+  const parsed = parseRevParseFacts(res)
+  if (parsed === undefined) return undefined
+  const { top, common: commonDir, branchName } = parsed
   const toplevel = normalize(top)
   // A directory whose git toplevel is an ancestor is an ordinary subdirectory,
   // not an independent worktree or repository root.
@@ -2223,7 +2730,10 @@ export async function probeWorkspaceGit(exec: Exec, path: string): Promise<Works
   const gitDir = normalize(resolve(path, commonDir))
   const main = isMainWorktree(toplevel, gitDir)
   const branch = branchName === '' || branchName === 'HEAD' ? null : branchName
-  const rawBaseBranch = main ? undefined : await readWorktreeBaseBranch(toplevel)
+  const [rawBaseBranch, inProgressOp] = await Promise.all([
+    main ? Promise.resolve(undefined) : readWorktreeBaseBranch(toplevel),
+    detectWorktreeInProgressOp(toplevel),
+  ])
   const baseBranch = rawBaseBranch !== undefined && rawBaseBranch !== branch ? rawBaseBranch : undefined
   return {
     repoRoot: dirname(gitDir),
@@ -2231,6 +2741,7 @@ export async function probeWorkspaceGit(exec: Exec, path: string): Promise<Works
     branch,
     main,
     ...(baseBranch === undefined ? {} : { baseBranch }),
+    ...(inProgressOp === undefined ? {} : { inProgressOp }),
   }
 }
 

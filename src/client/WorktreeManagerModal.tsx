@@ -19,11 +19,18 @@ import {
   writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { WorktreeScanEntry } from '../wire.ts'
+import type { UpdateInProgressOp, WorktreeScanEntry } from '../wire.ts'
 import { requestDeleteBranch, requestRestoreBranch } from './api.ts'
 import { timeLabel } from './relative-time.ts'
 import { mapLimit } from './concurrency.ts'
-import { filterScanEntriesByRepo, groupScanEntries, type RepoScopeFilter } from './scan-groups.ts'
+import {
+  filterScanEntriesByRepo,
+  filterScanEntriesByStatus,
+  groupScanEntries,
+  type RepoScopeFilter,
+  type WorktreeAttentionFact,
+  type WorktreeStatusFilter,
+} from './scan-groups.ts'
 import { RemoveConfirmModal } from './RemoveConfirmModal.tsx'
 import { emitToast } from './toast-bus.ts'
 import { deleteBranchAfterRemoval, removeWorktreeFully } from './worktree-remove-flow.ts'
@@ -43,7 +50,7 @@ export interface WorktreeManagerFace {
   readonly inspectWorktree: (
     path: string,
     options?: { readonly includeMerged?: boolean },
-  ) => Promise<{ dirty: number; ahead: number | undefined; merged?: boolean }>
+  ) => Promise<WorktreeAttentionFact>
   readonly workspaces: () => ReadonlyArray<{ workspaceId: string; path: string; sessionIds: readonly string[] }>
   readonly sessionById: (sessionId: string) => { running: boolean; blank: boolean; origin?: 'subagent'; updatedAt: number } | undefined
   readonly archivedSessionIds: () => readonly string[]
@@ -90,11 +97,26 @@ type ScanState =
   | { status: 'error'; error: string }
 
 /** Per-directory pre-delete facts, probed for every valid row up front. */
-type InspectFact = { dirty: number; ahead: number | undefined; merged?: boolean }
+type InspectFact = WorktreeAttentionFact
 type InspectMap = Readonly<Record<string, InspectFact>>
 type InspectErrorMap = Readonly<Record<string, string>>
 
-/** Filter worktrees that are safe to batch-clean: plugin-managed, clean, idle, and merged into main HEAD. */
+function opBadgeKey(op: UpdateInProgressOp | undefined, conflicted: boolean): Parameters<PropsLocale<'git-worktree'>['t']>[0] | null {
+  if (conflicted) {
+    if (op === 'merge') return 'manager.opMergeConflict'
+    if (op === 'rebase') return 'manager.opRebaseConflict'
+    if (op === 'cherry-pick') return 'manager.opCherryPickConflict'
+    if (op === 'revert') return 'manager.opRevertConflict'
+    return 'manager.conflictedBadge'
+  }
+  if (op === 'merge') return 'manager.opMerge'
+  if (op === 'rebase') return 'manager.opRebase'
+  if (op === 'cherry-pick') return 'manager.opCherryPick'
+  if (op === 'revert') return 'manager.opRevert'
+  return null
+}
+
+/** Filter worktrees that are safe to batch-clean: plugin-managed, clean, idle, not mid-operation/conflicted, and merged into main HEAD. */
 export function collectMergedCleanupCandidates(
   entries: readonly WorktreeScanEntry[],
   inspects: InspectMap,
@@ -103,9 +125,14 @@ export function collectMergedCleanupCandidates(
   return entries.filter((entry) => {
     if (entry.source === 'official') return false
     if (entry.repoName === null || entry.branch === null) return false
+    if (entry.inProgressOp !== undefined) return false
     if (isRunning(entry.path)) return false
     const fact = inspects[entry.path]
-    return fact !== undefined && fact.dirty === 0 && fact.merged === true
+    return fact !== undefined
+      && fact.dirty === 0
+      && fact.merged === true
+      && fact.conflicted !== true
+      && fact.inProgressOp === undefined
   })
 }
 
@@ -200,6 +227,7 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
   const [cleanModalOpen, setCleanModalOpen] = useState(false)
   const [cleaningMerged, setCleaningMerged] = useState(false)
   const [scopedToRepo, setScopedToRepo] = useState<boolean>(initialRepoFilter !== undefined)
+  const [statusFilter, setStatusFilter] = useState<WorktreeStatusFilter>('all')
   const [now, setNow] = useState(() => Date.now())
   const scanGenRef = useRef(0)
 
@@ -262,6 +290,7 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
     setCleaningMerged(false)
     setOpeningPath(null)
     setScopedToRepo(initialRepoFilter !== undefined)
+    setStatusFilter('all')
     loadWorktrees(true)
     return () => { scanGenRef.current += 1 }
   }, [open, loadWorktrees, initialRepoFilter?.repoRoot])
@@ -425,6 +454,9 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
   const visibleEntries = scan.status === 'ready'
     ? (activeScope === undefined ? scan.entries : filterScanEntriesByRepo(scan.entries, activeScope))
     : []
+  const attentionCount = filterScanEntriesByStatus(visibleEntries, 'attention', inspects).length
+  const mergedFilterCount = filterScanEntriesByStatus(visibleEntries, 'merged', inspects).length
+  const filteredEntries = filterScanEntriesByStatus(visibleEntries, statusFilter, inspects)
   const validCount = visibleEntries.filter(entry => entry.repoName !== null).length
   const orphanCount = visibleEntries.length - validCount
   const totalCount = scan.status === 'ready' ? scan.entries.length : 0
@@ -534,7 +566,10 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
                 <button
                   type="button"
                   className={css.scopeToggle}
-                  onClick={() => { setScopedToRepo(prev => !prev) }}
+                  onClick={() => {
+                    setScopedToRepo(prev => !prev)
+                    setStatusFilter('all')
+                  }}
                 >
                   {activeScope !== undefined
                     ? t('manager.showAllRepos')
@@ -569,6 +604,27 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
                 </button>
               </div>
             </div>
+            {visibleEntries.length > 0 && (
+              <div className={css.filterBar} role="group" aria-label={t('manager.title')}>
+                {([
+                  { id: 'all' as const, label: t('manager.filterAll'), count: visibleEntries.length },
+                  { id: 'attention' as const, label: t('manager.filterAttention'), count: attentionCount },
+                  { id: 'merged' as const, label: t('manager.filterMerged'), count: mergedFilterCount },
+                ]).map(tab => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    data-status-filter={tab.id}
+                    aria-pressed={statusFilter === tab.id}
+                    className={`${css.filterTab} ${statusFilter === tab.id ? css.filterTabActive : ''}`}
+                    onClick={() => { setStatusFilter(tab.id) }}
+                  >
+                    <span>{tab.label}</span>
+                    <span className={css.filterCount}>{tab.count}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             {scan.truncated && <div className={css.warn} role="status">{t('manager.truncated')}</div>}
             {visibleEntries.length === 0 && (
               <div className={css.empty}>
@@ -579,7 +635,10 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
                       <button
                         type="button"
                         className={`${css.scopeToggle} ${css.emptyAction}`}
-                        onClick={() => { setScopedToRepo(false) }}
+                        onClick={() => {
+                          setScopedToRepo(false)
+                          setStatusFilter('all')
+                        }}
                       >
                         {t('manager.showAllRepos')}
                       </button>
@@ -588,8 +647,20 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
                 ) : t('manager.empty')}
               </div>
             )}
+            {visibleEntries.length > 0 && filteredEntries.length === 0 && (
+              <div className={css.empty}>
+                <span>{t('manager.filterEmpty')}</span>
+                <button
+                  type="button"
+                  className={`${css.scopeToggle} ${css.emptyAction}`}
+                  onClick={() => { setStatusFilter('all') }}
+                >
+                  {t('manager.filterReset')}
+                </button>
+              </div>
+            )}
             <div className={css.list}>
-              {groupScanEntries(visibleEntries).map(group => (
+              {groupScanEntries(filteredEntries, inspects).map(group => (
                 <div key={`${group.source}:${group.repoRoot ?? group.repoName ?? '<orphans>'}`} className={css.group}>
                   <div className={css.groupHead} role="presentation">
                     <span className={css.groupIcon} aria-hidden="true"><IconFolderCloseRegular size={13} /></span>
@@ -619,17 +690,44 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
                     const running = !unknown && runningPaths.has(pathKey(entry.path))
                     const inspect = inspects[entry.path]
                     const dirty = inspect?.dirty ?? 0
+                    const ahead = inspect?.ahead ?? 0
                     const merged = !unknown && inspect?.merged === true
+                    const inProgressOp = unknown ? undefined : (inspect?.inProgressOp ?? entry.inProgressOp)
+                    const conflicted = !unknown && inspect?.conflicted === true
+                    const opKey = unknown ? null : opBadgeKey(inProgressOp, conflicted)
                     return (
-                      <div key={entry.path} className={css.row}>
+                      <div
+                        key={entry.path}
+                        className={`${css.row} ${running ? css.rowRunning : ''}`}
+                        data-worktree-path={entry.path}
+                        {...(running ? { 'data-running': 'true' } : {})}
+                      >
                         <div className={css.rowMain}>
                           <div className={css.rowHead}>
+                            {running && (
+                              <span
+                                className={css.rowRunningDot}
+                                data-running-dot="true"
+                                title={t('manager.runningBadge')}
+                                aria-hidden="true"
+                              />
+                            )}
                             <span className={css.rowBranch}>{entry.branch ?? '—'}</span>
                             {bindingMode === 'standalone' && (
                               <Tag tone="neutral">{t('manager.modeStandalone')}</Tag>
                             )}
                             {bindingMode === 'session' && (
                               <Tag tone="neutral">{t('manager.modeSession')}</Tag>
+                            )}
+                            {opKey !== null && (
+                              <span
+                                className={conflicted ? css.rowConflict : css.rowInProgress}
+                                data-worktree-state={conflicted ? 'conflict' : inProgressOp}
+                                role="status"
+                              >
+                                <span className={conflicted ? css.rowDirtyDot : css.rowInProgressDot} aria-hidden="true" />
+                                <span>{t(opKey)}</span>
+                              </span>
                             )}
                             {merged && (
                               <Tag tone="success">{t('manager.mergedBadge')}</Tag>
@@ -641,6 +739,11 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
                               <span className={css.rowDirty} role="status">
                                 <span className={css.rowDirtyDot} aria-hidden="true" />
                                 <span>{t(dirty === 1 ? 'manager.dirty.one' : 'manager.dirty.other', { n: dirty })}</span>
+                              </span>
+                            )}
+                            {!unknown && ahead > 0 && (
+                              <span className={css.rowAhead} role="status">
+                                <span>{t(ahead === 1 ? 'manager.ahead.one' : 'manager.ahead.other', { n: ahead })}</span>
                               </span>
                             )}
                             {!unknown && (

@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { WorktreeScanEntry } from '../src/wire.ts'
-import { filterScanEntriesByRepo, groupScanEntries } from '../src/client/scan-groups.ts'
+import {
+  filterScanEntriesByRepo,
+  filterScanEntriesByStatus,
+  groupScanEntries,
+  matchesWorktreeStatusFilter,
+  worktreeAttentionRank,
+  type WorktreeAttentionMap,
+} from '../src/client/scan-groups.ts'
 
 describe('scan-groups repository scoping', () => {
   it('filters by canonical repoRoot when supplied, distinguishing same-basename repositories', () => {
@@ -73,5 +80,75 @@ describe('scan-groups repository scoping', () => {
     const groups = groupScanEntries(entries)
     expect(groups.map(group => group.displayName)).toEqual(['x/team/app', 'y/team/app'])
     expect(groups.map(group => group.repoRoot)).toEqual(['/x/team/app', '/y/team/app'])
+  })
+
+  it('orders worktrees within each repo group by attention priority then numeric branch name', () => {
+    const entries: WorktreeScanEntry[] = [
+      { path: '/wt/clean-a', repoRoot: '/code/app', repoName: 'app', branch: 'alpha-clean', source: 'project' },
+      { path: '/wt/merged', repoRoot: '/code/app', repoName: 'app', branch: 'beta-merged', source: 'project' },
+      { path: '/wt/ahead', repoRoot: '/code/app', repoName: 'app', branch: 'gamma-ahead', source: 'project' },
+      { path: '/wt/dirty-2', repoRoot: '/code/app', repoName: 'app', branch: 'feat/v10', source: 'project' },
+      { path: '/wt/dirty-1', repoRoot: '/code/app', repoName: 'app', branch: 'feat/v2', source: 'project' },
+      { path: '/wt/rebase', repoRoot: '/code/app', repoName: 'app', branch: 'zeta-rebase', source: 'project', inProgressOp: 'rebase' },
+      { path: '/wt/conflict', repoRoot: '/code/app', repoName: 'app', branch: 'delta-conflict', source: 'project' },
+    ]
+    const inspects: WorktreeAttentionMap = {
+      '/wt/clean-a': { dirty: 0, ahead: 0, merged: false },
+      '/wt/merged': { dirty: 0, ahead: 0, merged: true },
+      '/wt/ahead': { dirty: 0, ahead: 3, merged: false },
+      '/wt/dirty-2': { dirty: 1, ahead: 0, merged: true },
+      '/wt/dirty-1': { dirty: 2, ahead: 0, merged: false },
+      '/wt/rebase': { dirty: 0, ahead: 0, merged: false },
+      '/wt/conflict': { dirty: 4, ahead: 1, merged: false, conflicted: true, inProgressOp: 'merge' },
+    }
+
+    expect(worktreeAttentionRank(entries[6]!, inspects['/wt/conflict'])).toBe(0)
+    expect(worktreeAttentionRank(entries[5]!, inspects['/wt/rebase'])).toBe(0)
+    expect(worktreeAttentionRank(entries[4]!, inspects['/wt/dirty-1'])).toBe(1)
+    expect(worktreeAttentionRank(entries[2]!, inspects['/wt/ahead'])).toBe(2)
+    expect(worktreeAttentionRank(entries[1]!, inspects['/wt/merged'])).toBe(3)
+    expect(worktreeAttentionRank(entries[0]!, inspects['/wt/clean-a'])).toBe(4)
+
+    const groups = groupScanEntries(entries, inspects)
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.entries.map(e => e.branch)).toEqual([
+      'delta-conflict',
+      'zeta-rebase',
+      'feat/v2',
+      'feat/v10',
+      'gamma-ahead',
+      'beta-merged',
+      'alpha-clean',
+    ])
+  })
+
+  it('filters entries by status (all / attention / merged) cleanly', () => {
+    const entries: WorktreeScanEntry[] = [
+      { path: '/wt/conflict', repoRoot: '/code/app', repoName: 'app', branch: 'fix/conflict', source: 'project' },
+      { path: '/wt/dirty', repoRoot: '/code/app', repoName: 'app', branch: 'feat/dirty', source: 'project' },
+      { path: '/wt/ahead', repoRoot: '/code/app', repoName: 'app', branch: 'feat/ahead', source: 'project' },
+      { path: '/wt/merged', repoRoot: '/code/app', repoName: 'app', branch: 'feat/merged', source: 'project' },
+      { path: '/wt/clean', repoRoot: '/code/app', repoName: 'app', branch: 'feat/clean', source: 'project' },
+      { path: '/wt/orphan', repoName: null, branch: null, source: 'legacy' },
+    ]
+    const inspects: WorktreeAttentionMap = {
+      '/wt/conflict': { dirty: 1, ahead: 0, conflicted: true },
+      '/wt/dirty': { dirty: 2, ahead: 0, merged: false },
+      '/wt/ahead': { dirty: 0, ahead: 2, merged: false },
+      '/wt/merged': { dirty: 0, ahead: 0, merged: true },
+      '/wt/clean': { dirty: 0, ahead: 0, merged: false },
+    }
+
+    expect(filterScanEntriesByStatus(entries, 'all', inspects)).toHaveLength(6)
+    expect(filterScanEntriesByStatus(entries, 'attention', inspects).map(e => e.branch)).toEqual([
+      'fix/conflict',
+      'feat/dirty',
+      'feat/ahead',
+    ])
+    expect(filterScanEntriesByStatus(entries, 'merged', inspects).map(e => e.branch)).toEqual([
+      'feat/merged',
+    ])
+    expect(matchesWorktreeStatusFilter(entries[5]!, 'attention')).toBe(false)
+    expect(matchesWorktreeStatusFilter(entries[5]!, 'merged')).toBe(false)
   })
 })

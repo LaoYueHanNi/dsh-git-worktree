@@ -16,7 +16,7 @@
 
 [简体中文](./README.zh.md) · **English**
 
-[Install](#install) · [Features](#features) · [Worktree Isolation & Manager](#4-worktree-isolation-removal--manager) · [Development](#development)
+[Install](#install) · [Features](#features) · [Worktree Isolation & Manager](#4-worktree-isolation-removal--manager) · [Permissions & Data Boundaries](#permissions--data-boundaries) · [Development](#development)
 
 </div>
 
@@ -31,23 +31,41 @@
 | Capability | What you get |
 | --- | --- |
 | **IDEA-Style Branch Picker** | `/` folder hierarchy, per-repo starred favorites pinned at top, local & remote groups, instant search, locate-current-branch, and colored `↗N` / `↙N` / `↗` / `!` tracking marks. |
-| **In-Place Commit Graph** | Expand the popup to browse single-branch or **All branches** history with inline HEAD/local/remote/tag ref badges, full-history server search, branch/worktree/tag creation, Cherry-Pick, Revert, Reset, Undo commit, and Send to chat. |
-| **One-Click Worktree Isolation** | Isolate sessions (and GitHub / GitLab / Gitea / Gitee PRs/MRs, including fork PRs) into `<repo>/.dsh/gitworktree/<branch>/`, with optional carry uncommitted changes and post-create setup command. |
+| **In-Place Commit Graph** | Expand the popup to browse single-branch or **All branches** history with inline HEAD/local/remote/tag ref badges, full-history server search, branch/worktree/tag creation, Cherry-Pick, Revert, Reset, Undo commit, Open commit in browser, and Send to chat. |
+| **One-Click Worktree Isolation** | Isolate sessions (and GitHub / GitLab / Gitea / Gitee PRs/MRs, including fork PRs) into `<repo>/.dsh/gitworktree/<branch>/`, carrying blank-session composer drafts, optional base fetch, uncommitted changes, empty-repo initial commit guidance, and post-create setup command. |
 | **Safe Push, Update & Conflicts** | Compact push review dialog with tag options and explicit `force-with-lease`, fast-forward-first updates with IDEA-style merge/rebase/`--autostash` recovery, split-pane conflict resolution & Agent handoff, and non-blocking floating progress cards. |
-| **Cross-Repo Worktree Manager** | Manage per-repo and legacy worktrees from **Settings → Plugins**, with merged badges, one-click **Clean up merged**, cascade branch delete (with 8s Undo restore), and merge-and-cleanup workflow. |
+| **Cross-Repo Worktree Manager** | Manage per-repo and legacy worktrees from **Settings → Plugins** with attention-first sorting & status filters, running indicators, merged badges, one-click **Clean up merged**, cascade branch delete (with 8s Undo restore), and multi-strategy merge-and-cleanup (`--ff-only` / `--no-ff` / `--squash`). |
 
 ---
 
 ## Install
 
-Requires the `web` profile (`dsh web`) and **dsh `0.2.0-rc.1` / `0.3.0-rc`** or newer.
+Requires the `web` profile (`dsh web`) and **dsh `0.2.0-rc.1` / `0.3.0-rc` / `0.4.0-alpha`** or newer.
+
+### Option 1: CLI (npm)
 
 ```sh
 dsh plugin --profile web add @laoyuehanni/dsh-git-worktree
 ```
 
+### Option 2: Desktop / Web GUI (Settings → Plugins)
+
+Open DeepSeek Harness, go to **Settings → Plugins**, search for `@laoyuehanni/dsh-git-worktree` (or paste the package name directly), and click **Install** — no terminal required. Updates and removal are available on the same page.
+
+### Option 3: GitHub Release prebuilt `.tgz` (offline / mirror-lag workaround)
+
+If `pnpm minimumReleaseAge` blocks a freshly published version, your npm mirror lags behind, or you are installing in a restricted network environment, download the prebuilt tarball (`laoyuehanni-dsh-git-worktree-<version>.tgz`) and `SHA256SUMS` from [GitHub Releases](https://github.com/LaoYueHanNi/dsh-git-worktree/releases):
+
+```sh
+# 1. Verify integrity against SHA256SUMS
+sha256sum -c SHA256SUMS          # macOS: shasum -a 256 -c SHA256SUMS
+
+# 2. Install directly from the local prebuilt tarball (no local build needed)
+dsh plugin --profile web add ./laoyuehanni-dsh-git-worktree-<version>.tgz
+```
+
 > [!TIP]
-> The package declares `dsh.bundle`, so `add` wires the plugin into the profile's layer stack automatically — no manual config editing needed.
+> The package declares `dsh.bundle`, so `add` (and GUI install) wires the plugin into the profile's layer stack automatically — no manual config editing needed. Prebuilt Release `.tgz` archives are packed in the same CI build as the npm release and include `lib/`, `locale/`, and `cordis.patch.yml`.
 
 **Update & Remove**
 
@@ -87,7 +105,7 @@ Existing worktree folders and plugin settings carry over untouched.
 
 - **Hierarchical branch tree & starred favorites**: treats `/` as collapsible folders with last-segment labels and centers the checked-out branch's chain on open. Local and remote branches split into two collapsible groups (a single remote strips its prefix); click a row's trailing star or use **Add to favorites** in the context menu to pin frequently used branches in a collapsible **Favorites** section at the top (persisted per repository and automatically preserved across local renames).
 - **Search & tracking indicators**: bottom search preserves ancestor folders and highlights hits; toolbar buttons locate the current branch and expand/collapse all. Tracking rows show green `↗N` / blue `↙N` divergence, a bare green `↗` for unpublished branches (only when the repo has a remote), and `!` for missing upstreams.
-- **In-place commit graph (IDEA Git Log style)**: expand the branch popup to browse branches on the left and real commit history and merge graphs on the right without checking anything out. Toggle **All branches** from the header for a repository-wide topology view; each commit displays compact colored pills for HEAD, local branches, remote branches, and tags (collapsing overflow into `+N`). Select a commit for author, date, full message (3-line preview expanding into a scrollable body), file summary, and one-click copy buttons; right-click any commit for grouped actions — **Copy hash / message** | **New branch… / Create worktree / New tag…** (lightweight or annotated) | **Cherry-Pick / Revert commit / Reset current branch to here…** (`Soft`/`Mixed`/`Hard`) / **Undo commit** (on HEAD) | **Send to chat**, with Cherry-Pick and Revert conflicts flowing directly into the shared conflict split view and Agent handoff.
+- **In-place commit graph (IDEA Git Log style)**: expand the branch popup to browse branches on the left and real commit history and merge graphs on the right without checking anything out. Toggle **All branches** from the header for a repository-wide topology view; each commit displays compact colored pills for HEAD, local branches, remote branches, and tags (collapsing overflow into `+N`). Select a commit for author, date, full message (3-line preview expanding into a scrollable body), file summary, and one-click copy buttons; right-click any commit for grouped actions — **Copy hash / message** / **Open commit in browser** (GitHub / GitLab / Gitea / Forgejo / Gitee, `http`/`https` validated) | **New branch… / Create worktree / New tag…** (lightweight or annotated) | **Cherry-Pick / Revert commit / Reset current branch to here…** (`Soft`/`Mixed`/`Hard`) / **Undo commit** (on HEAD) | **Send to chat**, with Cherry-Pick and Revert conflicts flowing directly into the shared conflict split view and Agent handoff.
 
 <p align="center">
   <img src="docs/images/commit-graph.png" alt="Branch popup with an in-place commit graph, tracking marks and the Worktrees group" width="100%" />
@@ -139,14 +157,14 @@ Existing worktree folders and plugin settings carry over untouched.
 
 ### 4. Worktree Isolation, Removal & Manager
 
-- **Worktree isolation, carry uncommitted changes & post-create setup**: in a blank session, right-click any branch row for **Create worktree…** (optionally checking **Create a new branch from here** inside the flyout) or open **New worktree from branch…** in the sidebar with full `ArrowUp`/`ArrowDown`/`Enter` keyboard support. Isolates into `<repo>/.dsh/gitworktree/<branch>/` (locally ignored via `.git/info/exclude` so `git status` stays clean) and registers a real workspace. Optionally check **Carry uncommitted changes** (read-only copy to the new worktree without mutating the main checkout), auto-copy `.worktreeinclude` (or fallback) files, and run an optional global `postCreateCommand` (60s non-blocking timeout warning). Recreating the same branch reuses its existing worktree; once a session starts, the directory is locked and worktree creation verbs hide.
-- **Worktree quick hop**: the main checkout's blank-session menu groups live worktree branches under **Worktrees** (hover shows the path); **Go to this worktree** jumps straight into that directory for a fresh session.
+- **Worktree isolation, draft carry, base fetch, empty-repo guidance & post-create setup**: in a blank session, right-click any branch row for **Create worktree…** (optionally checking **Create a new branch from here** inside the flyout) or open **New worktree from branch…** in the sidebar with full `ArrowUp`/`ArrowDown`/`Enter` keyboard support. Isolates into `<repo>/.dsh/gitworktree/<branch>/` (locally ignored via `.git/info/exclude` so `git status` stays clean) and registers a real workspace. Creating from a blank session carries over any typed composer draft into the target session without overwriting existing text; creating from a remote branch or upstream-tracked local branch offers an opt-in **Fetch latest base commits before creating** toggle (single-branch fetch, off by default); and on freshly initialized empty repositories (`0` commits / unborn `HEAD`), both the branch menu and create dialog guide you through a two-step confirmed **Create initial empty commit** (`git commit --allow-empty --only`, never staging existing files) to unlock worktree creation. Also supports optional **Carry uncommitted changes** (read-only copy to the new worktree without mutating the main checkout), auto-copying `.worktreeinclude` (or fallback) files, and an optional global `postCreateCommand` (60s non-blocking timeout warning). Recreating the same branch reuses its existing worktree; once a session starts, the directory is locked and worktree creation verbs hide.
+- **Worktree quick hop & running indicator**: the main checkout's blank-session menu groups live worktree branches under **Worktrees** (hover shows the path; active worktree and starred worktree rows display a subtle running indicator dot); **Go to this worktree** jumps straight into that directory for a fresh session.
 
 <p align="center">
   <img src="docs/images/worktree-group.png" alt="Branch picker with tracking marks and the Worktrees group" width="100%" />
 </p>
-- **Merge-and-cleanup & safe removal (cascade delete + Undo)**: worktree rows in the main checkout offer **Merge into current & clean up** (checks clean state, runs strict `git merge --ff-only`, then removes the worktree, archives sessions, and deletes the merged branch). The removal confirmation dialog counts uncommitted files (red) and ahead commits (blocking confirm while inspecting or while a session runs) and includes an opt-in **Also delete local branch** checkbox (escalates to explicit `-D` confirmation if unmerged, with an 8-second **Undo** toast to restore the deleted branch by OID).
-- **Worktree manager & batch merged cleanup**: open from **Settings → Plugins** to view every worktree across both per-repository `.dsh/gitworktree` layouts and the read-only legacy central root (`~/.dsh/gitworktree` by default, auto-migrating `~/.dsh/gitworktree/settings.json`), grouped by canonical repository root with disambiguated parent paths for same-named repos. Each row shows its attachment mode (standalone workspace / session directory) and a green **Merged** badge; a top **Clean up merged** button batch-removes clean, idle merged worktrees (never touching official worktrees) with optional cascade branch deletion.
+- **Multi-strategy merge-and-cleanup & safe removal (cascade delete + Undo)**: worktree rows in the main checkout offer **Merge into current & clean up** supporting three remembered strategies — **Fast-forward (`--ff-only`)**, **Merge commit (`--no-ff`)**, and **Squash (`--squash`)** with a prefilled, editable plain-text commit message (automatically prompting to switch from `--ff-only` to `--no-ff` or `--squash` when branches have diverged). On success it removes the worktree, archives sessions, and deletes the merged branch (with an 8-second **Undo** restore by OID after `-D` squash cleanup); if `--no-ff` or `--squash` hits conflicts, the worktree and branch stay intact and hand off straight into the shared split-pane conflict resolver (including optional Agent handoff). The removal confirmation dialog counts uncommitted files (red) and ahead commits (blocking confirm while inspecting or while a session runs) and includes an opt-in **Also delete local branch** checkbox (escalates to explicit `-D` confirmation if unmerged, with an 8-second **Undo** toast to restore the deleted branch by OID).
+- **Worktree manager (attention-first sorting, filters & batch merged cleanup)**: open from **Settings → Plugins** to view every worktree across both per-repository `.dsh/gitworktree` layouts and the read-only legacy central root (`~/.dsh/gitworktree` by default, auto-migrating `~/.dsh/gitworktree/settings.json`), grouped by canonical repository root with disambiguated parent paths for same-named repos. Within each repo group, worktrees sort by attention priority (conflicted or in-progress merge/rebase/cherry-pick/revert → uncommitted changes → unpushed ahead commits → merged → clean), with header status filters (**All / Needs attention / Merged**), inline conflict/in-progress/ahead/merged badges, running-session indicators, and attachment mode tags (standalone workspace / session directory); a top **Clean up merged** button batch-removes clean, idle, non-conflicted merged worktrees (never touching official worktrees) with optional cascade branch deletion.
 
 <p align="center">
   <img src="docs/images/worktree-manager.png" alt="Manage worktrees dialog listing every worktree grouped by repository" width="100%" />
@@ -169,12 +187,29 @@ Existing worktree folders and plugin settings carry over untouched.
 
 ---
 
+## Permissions & Data Boundaries
+
+`dsh-git-worktree` is designed as a strictly local, human-operated Git UI plugin with minimal privilege surface:
+
+| Boundary | Guarantee |
+| --- | --- |
+| **Human-operated only** | Every branch switch, worktree creation/removal, fetch, update, conflict action, and push is explicitly triggered by you in the UI — nothing runs autonomously in the background without user initiation. |
+| **Zero Agent token overhead** | Registers **no Agent tools**, injects **no system prompt or hidden context**, and adds zero tokens to your model conversations (optional "Send to chat" / conflict handoff only fills the composer when you click it). |
+| **Zero LLM calls & no diff exfiltration** | The plugin never invokes any LLM API and never sends your code, commit history, branch names, or diffs to external model services. |
+| **No credential reading or storage** | Never reads, caches, or proxies your Git credentials, SSH keys, or Forge tokens. Remote operations delegate directly to your local `git` binary's configured credential helper / SSH agent; optional Forge enrichment communicates strictly through the host's already-authorized `ctx.forge` service. |
+| **Pure `argv` Git execution (no shell injection)** | All Git subprocesses run via Node's `execFile` / `spawn` with explicit argument arrays (`argv`), never concatenated through a shell. The optional global `postCreateCommand` is read solely from your own DSH plugin settings (never from files inside cloned repositories) and guarded by a 60-second non-blocking timeout warning. |
+| **Path `realpath` boundary validation** | Worktree scanning, status probing, removal, and directory purging normalize paths and verify `realpath` boundaries against the repository's registered worktrees and managed roots so symlinks cannot escape target directories. |
+| **Zero telemetry** | No analytics, no usage tracking, no crash beacons, and no third-party network calls. Network traffic occurs solely on local host routes or when you explicitly trigger a Git remote sync / push / PR fetch. |
+
+---
+
 ## Development
 
 ```sh
 pnpm install
 pnpm build:all
 pnpm test                # vitest
+pnpm run check:compat    # offline manifest, peer, patch, locale & DR gate
 node scripts/smoke.mjs   # real-git smoke over the built lib
 dsh plugin --profile web add link:D:/Code/dsh-worktree
 ```

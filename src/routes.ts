@@ -6,17 +6,17 @@
 import { basename, dirname, join, resolve } from 'node:path'
 import { mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { runPostCreateCopy, type CopyFilesSeams } from './copy-files.js'
-import { abortUpdate, addWorktree, addWorktreeAtCommit, addWorktreeCutout, appendWorktreeExclude, CancelledError, carryUncommittedChanges, CheckoutDirtyError, cherryPickCommit, continueUpdate, countBranchAheadOfHead, createBranch, createTag, cutoutBranchName, deleteBranchWithOid, deleteRemoteBranch, fastForwardMergeBranch, fetchAll, fetchRefToTip, fsDirExists, fsExcludeSeams, GitError, inspectWorktree, integrateBranch, isAbsoluteDir, isBranchMergedIntoHead, listRemotes, probeRemoteRef, probeRepo, probeWorkspaceGit, randomCutoutBranchName, readWorktreePrSha, removeWorktree, renameBranch, resetBranchToCommit, resolveBranch, resolveUpdateConflicts, restoreBranch, revertCommit, runPostCreateCommand, switchBranchWithStrategy, updateBranch, updateCleanWorktreeToCommit, UpdateRecoveryError, writeWorktreeBaseBranch, writeWorktreePrSha, type DirExists, type ExcludeSeams, type Exec, type LiveRun } from './git.js'
+import { abortUpdate, addWorktree, addWorktreeAtCommit, addWorktreeCutout, appendWorktreeExclude, CancelledError, carryUncommittedChanges, CheckoutDirtyError, cherryPickCommit, continueUpdate, countBranchAheadOfHead, createBranch, createInitialEmptyCommit, createTag, cutoutBranchName, deleteBranchWithOid, deleteRemoteBranch, fetchAll, fetchBaseBranchRef, fetchRefToTip, fsDirExists, fsExcludeSeams, GitError, inspectMergePreview, inspectWorktree, integrateBranch, isAbsoluteDir, isBranchMergedIntoHead, listRemotes, mergeBranchForCleanup, prepareFetchedBase, probeRemoteRef, probeRepo, probeWorkspaceGit, randomCutoutBranchName, readWorktreePrSha, removeWorktree, renameBranch, resetBranchToCommit, resolveBaseRemoteTarget, resolveBranch, resolveUpdateConflicts, restoreBranch, revertCommit, runPostCreateCommand, switchBranchWithStrategy, updateBranch, updateCleanWorktreeToCommit, UpdateRecoveryError, writeWorktreeBaseBranch, writeWorktreePrSha, type DirExists, type ExcludeSeams, type Exec, type LiveRun } from './git.js'
 import { readCheckedOutBranch } from './head.js'
 import { HistoryCancelledError, invalidateAuthorCache, readAuthors, readHistory, readCommit } from './history.js'
-import { classifyRemotes, fetchPrMeta, formatPrBaseLabel, loadPrContext, PrResolutionError, resolvePrTarget, type ForgeServiceLike } from './pr.js'
+import { classifyRemotes, fetchPrMeta, formatPrBaseLabel, loadPrContext, PrResolutionError, resolvePrTarget, resolveRemoteCommitWebTarget, type ForgeServiceLike } from './pr.js'
 import type { AuthorList, AuthorsBody, HistoryBody, CommitBody, CommitHistory, CommitDetail, PrCheckoutBody, PrCheckoutResult, PrContextBody, PrContextResult, PrErrorCode, PrResolveBody, PrResolveResult } from './wire.js'
 import { openPush, previewPush, pushBranch } from './push.js'
 import { isAbsoluteConfigPath, sanitizeBranchDir } from './normalize.js'
 import { createProgressReader } from './progress.js'
 import { resolveRootDir } from './settings.js'
 import type {
-  ArmDeferredWorktreeBody, BranchIntegrateBody, BranchIntegrateMode, BranchIntegrateResult, CommitCherryPickBody, CommitCherryPickResult, CommitResetBody, CommitResetMode, CommitResetResult, CommitRevertBody, CommitRevertResult, CreateBranchBody, CreateBranchResult, CreateTagBody, CreateTagResult, CreateWorktreeBody, CreateWorktreeResult, DeferredPrCheckoutSpec, DeferredWorktreeActionBody, DeferredWorktreePhase, DeferredWorktreeSnapshot, DeferredWorktreeSpec, DeleteBranchBody, DeleteBranchResult, DeleteRemoteBranchBody, DeleteRemoteBranchResult, EnsureDirectoryBody, EnsureDirectoryResult, FetchBody, FetchResult, GroupWorkspacesResult, HeadStatus, InspectWorktreeBody, InspectWorktreeResult, MergeCleanupBody, MergeCleanupResult, PathExistsResult, PushBody, PushPlan, PushPreview, PushPreviewBody, PushResult, PushPlanBody, PurgeDirectoryBody, PurgeDirectoryResult, RemoveWorktreeBody, RemoveWorktreeResult, RenameBranchBody, RenameBranchResult, RepoStatus, RestoreBranchBody, RestoreBranchResult, RouteError, SetSessionDirectoryBody, SetSessionDirectoryResult, SwitchBody, SwitchResult, SwitchStrategy, SyncEvent, UpdateAbortBody, UpdateAbortResult, UpdateBody, UpdateConflictSide, UpdateContinueBody, UpdateContinueResult, UpdateInProgressOp, UpdateResolveBody, UpdateResolveResult, UpdateResult, UpdateStrategy, WorktreesAllResult,
+  ArmDeferredWorktreeBody, BranchIntegrateBody, BranchIntegrateMode, BranchIntegrateResult, CommitCherryPickBody, CommitCherryPickResult, CommitResetBody, CommitResetMode, CommitResetResult, CommitRevertBody, CommitRevertResult, CreateBranchBody, CreateBranchResult, CreateTagBody, CreateTagResult, CreateWorktreeBody, CreateWorktreeResult, DeferredPrCheckoutSpec, DeferredWorktreeActionBody, DeferredWorktreePhase, DeferredWorktreeSnapshot, DeferredWorktreeSpec, DeleteBranchBody, DeleteBranchResult, DeleteRemoteBranchBody, DeleteRemoteBranchResult, EnsureDirectoryBody, EnsureDirectoryResult, FetchBody, FetchResult, GroupWorkspacesResult, HeadStatus, InitialCommitBody, InitialCommitResult, InspectWorktreeBody, InspectWorktreeResult, MergeCleanupBody, MergeCleanupResult, MergeCleanupStrategy, PathExistsResult, PushBody, PushPlan, PushPreview, PushPreviewBody, PushResult, PushPlanBody, PurgeDirectoryBody, PurgeDirectoryResult, RemoveWorktreeBody, RemoveWorktreeResult, RenameBranchBody, RenameBranchResult, RepoStatus, RestoreBranchBody, RestoreBranchResult, RouteError, SetSessionDirectoryBody, SetSessionDirectoryResult, SwitchBody, SwitchResult, SwitchStrategy, SyncEvent, UpdateAbortBody, UpdateAbortResult, UpdateBody, UpdateConflictSide, UpdateContinueBody, UpdateContinueResult, UpdateInProgressOp, UpdateResolveBody, UpdateResolveResult, UpdateResult, UpdateStrategy, WorktreesAllResult,
 } from './wire.js'
 import type { DeferredCreateOutcome, DeferredWorktreeCoordinator } from './deferred-worktree.js'
 
@@ -97,7 +97,7 @@ export async function fsMkdirRecursive(path: string): Promise<void> {
 /** One route outcome: HTTP status plus the JSON body. */
 export interface RouteOutcome {
   status: number
-  body: AuthorList | CommitHistory | CommitDetail | PushPlan | PushPreview | PushResult | RepoStatus | HeadStatus | CreateWorktreeResult | SwitchResult | CreateBranchResult | DeleteRemoteBranchResult | BranchIntegrateResult | CommitCherryPickResult | CommitRevertResult | CommitResetResult | CreateTagResult | FetchResult | UpdateResult | UpdateAbortResult | UpdateResolveResult | UpdateContinueResult | GroupWorkspacesResult | InspectWorktreeResult | RemoveWorktreeResult | PathExistsResult | EnsureDirectoryResult | WorktreesAllResult | PurgeDirectoryResult | SetSessionDirectoryResult | DeferredWorktreeSnapshot | PrContextResult | PrResolveResult | PrCheckoutResult | { ok: true } | RouteError
+  body: AuthorList | CommitHistory | CommitDetail | PushPlan | PushPreview | PushResult | RepoStatus | HeadStatus | CreateWorktreeResult | SwitchResult | CreateBranchResult | InitialCommitResult | DeleteRemoteBranchResult | BranchIntegrateResult | CommitCherryPickResult | CommitRevertResult | CommitResetResult | CreateTagResult | FetchResult | UpdateResult | UpdateAbortResult | UpdateResolveResult | UpdateContinueResult | GroupWorkspacesResult | InspectWorktreeResult | RemoveWorktreeResult | PathExistsResult | EnsureDirectoryResult | WorktreesAllResult | PurgeDirectoryResult | SetSessionDirectoryResult | DeferredWorktreeSnapshot | PrContextResult | PrResolveResult | PrCheckoutResult | { ok: true } | RouteError
 }
 
 /** Uniform failure envelope. */
@@ -242,7 +242,14 @@ export async function handleWorktreesAll(deps: RouteDeps, body: unknown): Promis
           const gitFacts = await probeWorkspaceGit(deps.exec, path)
           return gitFacts === undefined
             ? { path, repoName: null, branch: null, source }
-            : { path, repoRoot: gitFacts.repoRoot, repoName: gitFacts.repoName, branch: gitFacts.branch, source }
+            : {
+                path,
+                repoRoot: gitFacts.repoRoot,
+                repoName: gitFacts.repoName,
+                branch: gitFacts.branch,
+                source,
+                ...(gitFacts.inProgressOp === undefined ? {} : { inProgressOp: gitFacts.inProgressOp }),
+              }
         } catch {
           return { path, repoName: null, branch: null, source }
         }
@@ -383,6 +390,7 @@ function gitFailure(error: GitError): RouteOutcome {
     || error.stderr.includes('worktree has uncommitted changes')
     || error.stderr.includes("couldn't find remote ref")
     || error.stderr.includes('remote ref does not exist')
+    || error.stderr.includes('repository already has commits')
   return fail(usage ? 400 : 500, error.message)
 }
 
@@ -410,6 +418,7 @@ export async function handleStatus(deps: RouteDeps, path: string | undefined, se
       branches: facts.branches,
       worktrees: facts.worktrees,
       rootDir,
+      ...(facts.unborn === true ? { unborn: true as const } : {}),
       ...(sandboxGitWriteRestricted ? { sandboxGitWriteRestricted: true as const } : {}),
     },
   }
@@ -472,6 +481,7 @@ export async function handleHistory(deps: RouteDeps, body: unknown, signal?: Abo
   if (parsed.offset !== undefined && !/^\d+$/.test(parsed.offset)) return fail(400, 'Invalid history offset')
   try {
     if (parsed.freshAuthors === true) invalidateAuthorCache(parsed.repoPath)
+    const offset = Number(parsed.offset ?? 0)
     const filter = (parsed.query !== undefined || parsed.author !== undefined || parsed.all === true)
       ? {
           ...(parsed.query === undefined ? {} : { query: parsed.query }),
@@ -479,7 +489,27 @@ export async function handleHistory(deps: RouteDeps, body: unknown, signal?: Abo
           ...(parsed.all === true ? { all: true } : {}),
         }
       : undefined
-    return { status: 200, body: await readHistory(deps.exec, parsed.repoPath, parsed.ref, parsed.tip, Number(parsed.offset ?? 0), signal, filter) }
+    const history = await readHistory(deps.exec, parsed.repoPath, parsed.ref, parsed.tip, offset, signal, filter)
+    let commitWebTarget: CommitHistory['commitWebTarget']
+    if (offset === 0 && signal?.aborted !== true) {
+      try {
+        const remotes = await listRemotes(deps.exec, parsed.repoPath)
+        const remoteMatch = parsed.all === true ? null : /^refs\/remotes\/([^/]+)\//.exec(parsed.ref)
+        const preferredRemote = remoteMatch?.[1]
+        const forge = deps.forge?.()
+        const resolved = resolveRemoteCommitWebTarget(remotes, {
+          ...(forge === undefined ? {} : { forge }),
+          ...(preferredRemote === undefined ? {} : { preferredRemote }),
+        })
+        if (resolved !== null) commitWebTarget = resolved
+      } catch {
+        // Optional remote resolution must never fail commit history reads.
+      }
+    }
+    return {
+      status: 200,
+      body: commitWebTarget === undefined ? history : { ...history, commitWebTarget },
+    }
   } catch (error) {
     if (error instanceof HistoryCancelledError) return fail(499, error.message)
     return fail(400, error instanceof Error ? error.message : String(error))
@@ -598,19 +628,46 @@ export async function executeCreateWorktree(
     }
   }
   throwIfAborted()
-  const { repoPath, branch, cutout, random, name } = spec
+  const { repoPath, branch, cutout, random, name, fetchBase } = spec
   const facts = await probeRepo(deps.exec, repoPath, deps.dirExists)
   throwIfAborted()
   if (facts === undefined) {
     throw Object.assign(new Error(`"${repoPath}" is not inside a git repository`), { httpStatus: 400 })
   }
-  const excludeWarning = await appendWorktreeExclude(deps.excludeSeams ?? fsExcludeSeams, facts.repoRoot)
-  throwIfAborted()
   const layoutRoot = join(facts.repoRoot, PROJECT_LAYOUT_DIR)
   let fetchWarning: string | undefined
   let resolvedBranch: { local: string; remote: string | undefined } | undefined
   let branchResolved = false
-  if (deps.sectionFetchBeforeCreate() === true) {
+  let effectiveBase = branch
+
+  if (fetchBase === true) {
+    // Check whether a non-cutout pick will simply reuse an existing live
+    // worktree — no need to contact the network when nothing will be created.
+    resolvedBranch = await resolveBranch(deps.exec, facts.repoRoot, branch)
+    throwIfAborted()
+    branchResolved = true
+    const willReuse = !cutout
+      && resolvedBranch !== undefined
+      && facts.worktrees.some(w => !w.main && w.branch === resolvedBranch?.local)
+    if (!willReuse) {
+      const remoteTarget = await resolveBaseRemoteTarget(deps.exec, facts.repoRoot, branch)
+      throwIfAborted()
+      if (remoteTarget !== undefined) {
+        onPhase?.('fetch')
+        await fetchBaseBranchRef(deps.exec, facts.repoRoot, remoteTarget, signal)
+        throwIfAborted()
+        effectiveBase = await prepareFetchedBase(
+          deps.exec,
+          facts.repoRoot,
+          branch,
+          remoteTarget,
+          cutout,
+          deps.dirExists,
+        )
+        throwIfAborted()
+      }
+    }
+  } else if (deps.sectionFetchBeforeCreate() === true) {
     resolvedBranch = await resolveBranch(deps.exec, facts.repoRoot, branch)
     throwIfAborted()
     branchResolved = true
@@ -627,6 +684,8 @@ export async function executeCreateWorktree(
       throwIfAborted()
     }
   }
+  const excludeWarning = await appendWorktreeExclude(deps.excludeSeams ?? fsExcludeSeams, facts.repoRoot)
+  throwIfAborted()
   const warnings = {
     ...(fetchWarning === undefined ? {} : { fetchWarning }),
     ...(excludeWarning === undefined ? {} : { excludeWarning }),
@@ -642,7 +701,7 @@ export async function executeCreateWorktree(
       const target = join(layoutRoot, sanitizeBranchDir(custom))
       await mkdirSlot(deps, layoutRoot)
       throwIfAborted()
-      await addWorktreeCutout(deps.exec, facts.repoRoot, branch, custom, target)
+      await addWorktreeCutout(deps.exec, facts.repoRoot, effectiveBase, custom, target)
       throwIfAborted()
       await writeWorktreeBaseBranch(target, branch)
       onPhase?.('copy', custom)
@@ -667,7 +726,7 @@ export async function executeCreateWorktree(
     const target = join(layoutRoot, sanitizeBranchDir(newBranch))
     await mkdirSlot(deps, layoutRoot)
     throwIfAborted()
-    await addWorktreeCutout(deps.exec, facts.repoRoot, branch, newBranch, target)
+    await addWorktreeCutout(deps.exec, facts.repoRoot, effectiveBase, newBranch, target)
     throwIfAborted()
     await writeWorktreeBaseBranch(target, branch)
     onPhase?.('copy', newBranch)
@@ -710,9 +769,9 @@ export async function executeCreateWorktree(
 }
 
 export async function handleCreateWorktree(deps: RouteDeps, body: unknown): Promise<RouteOutcome> {
-  const parsed = readBody<CreateWorktreeBody>(body, ['repoPath', 'branch'], ['cutout', 'random', 'carryChanges'], ['name'])
+  const parsed = readBody<CreateWorktreeBody>(body, ['repoPath', 'branch'], ['cutout', 'random', 'carryChanges', 'fetchBase'], ['name'])
   if (isOutcome(parsed)) return parsed
-  const { repoPath, branch, cutout, random, carryChanges, name } = parsed
+  const { repoPath, branch, cutout, random, carryChanges, fetchBase, name } = parsed
   if (!isAbsoluteDir(repoPath)) return fail(400, '"repoPath" must be an absolute directory')
   if (branch.trim() === '') return fail(400, '"branch" must be non-empty')
   try {
@@ -723,6 +782,7 @@ export async function handleCreateWorktree(deps: RouteDeps, body: unknown): Prom
       ...(name === undefined ? {} : { name }),
       ...(random === undefined ? {} : { random }),
       ...(carryChanges === true ? { carryChanges: true } : {}),
+      ...(fetchBase === true ? { fetchBase: true } : {}),
     })
     const result: CreateWorktreeResult = {
       path: outcome.path,
@@ -735,12 +795,39 @@ export async function handleCreateWorktree(deps: RouteDeps, body: unknown): Prom
     }
     return { status: 200, body: result }
   } catch (error) {
-    if (error instanceof GitError) return gitFailure(error)
+    if (error instanceof GitError) {
+      if (error.args[0] === 'fetch' && /timed out/i.test(error.stderr)) {
+        return fail(504, error.message)
+      }
+      return gitFailure(error)
+    }
     const status = typeof error === 'object' && error !== null && 'httpStatus' in error
       && typeof (error as { httpStatus?: unknown }).httpStatus === 'number'
       ? (error as { httpStatus: number }).httpStatus
       : 500
     return fail(status, error instanceof Error ? error.message : String(error))
+  }
+}
+
+/**
+ * POST /initial-commit — create an explicit empty initial commit in an unborn
+ * (0-commit) git repository without adding or committing any existing working
+ * tree or staged files.
+ */
+export async function handleInitialCommit(deps: RouteDeps, body: unknown): Promise<RouteOutcome> {
+  const parsed = readBody<InitialCommitBody>(body, ['repoPath'])
+  if (isOutcome(parsed)) return parsed
+  const { repoPath } = parsed
+  if (!isAbsoluteDir(repoPath)) return fail(400, '"repoPath" must be an absolute directory')
+  try {
+    const facts = await probeRepo(deps.exec, repoPath, deps.dirExists)
+    if (facts === undefined) return fail(400, `"${repoPath}" is not inside a git repository`)
+    if (facts.unborn !== true) return fail(400, 'Repository already has commits')
+    const result: InitialCommitResult = await createInitialEmptyCommit(deps.exec, facts.toplevel)
+    return { status: 200, body: result }
+  } catch (error) {
+    if (error instanceof GitError) return gitFailure(error)
+    return fail(500, error instanceof Error ? error.message : String(error))
   }
 }
 
@@ -1023,19 +1110,26 @@ export async function handleDeleteRemoteBranch(deps: RouteDeps, body: unknown): 
   }
 }
 
+const VALID_MERGE_CLEANUP_STRATEGIES = new Set<MergeCleanupStrategy>(['ff-only', 'merge', 'squash'])
+
 /**
- * POST /merge-cleanup — fast-forward merge a linked worktree branch into the
- * current checkout, then remove the linked worktree and delete the merged
- * local branch. Refuses cleanly when the worktree has uncommitted changes or
- * when a fast-forward merge is not possible.
+ * POST /merge-cleanup — merge a linked worktree branch into the current
+ * checkout (`ff-only`, `merge`, or `squash`), then remove the linked worktree
+ * and delete the local branch. Refuses cleanly when the worktree has
+ * uncommitted changes or when `ff-only` diverges. On `merge`/`squash`
+ * conflicts, preserves the Git conflict state, leaves the worktree and branch
+ * intact, and returns the unified 409 `update` conflict envelope.
  */
 export async function handleMergeCleanup(deps: RouteDeps, body: unknown): Promise<RouteOutcome> {
-  const parsed = readBody<MergeCleanupBody>(body, ['repoPath', 'worktreePath', 'branch'])
+  const parsed = readBody<MergeCleanupBody>(body, ['repoPath', 'worktreePath', 'branch'], [], ['strategy', 'commitMessage'])
   if (isOutcome(parsed)) return parsed
-  const { repoPath, worktreePath, branch } = parsed
+  const { repoPath, worktreePath, branch, strategy, commitMessage } = parsed
   if (!isAbsoluteDir(repoPath)) return fail(400, '"repoPath" must be an absolute directory')
   if (!isAbsoluteDir(worktreePath)) return fail(400, '"worktreePath" must be an absolute directory')
   if (branch.trim() === '' || branch.startsWith('-')) return fail(400, '"branch" must be a valid branch name')
+  if (strategy !== undefined && !VALID_MERGE_CLEANUP_STRATEGIES.has(strategy)) {
+    return fail(400, 'body key "strategy" must be one of ff-only, merge, squash')
+  }
   try {
     const facts = await probeRepo(deps.exec, repoPath, deps.dirExists)
     if (facts === undefined) return fail(400, `"${repoPath}" is not inside a git repository`)
@@ -1058,10 +1152,23 @@ export async function handleMergeCleanup(deps: RouteDeps, body: unknown): Promis
         },
       }
     }
-    let merged: { targetBranch: string; before: string; after: string }
+    let merged: { targetBranch: string; before: string; after: string; strategy: MergeCleanupStrategy }
     try {
-      merged = await fastForwardMergeBranch(deps.exec, facts.toplevel, branch)
+      merged = await mergeBranchForCleanup(deps.exec, facts.toplevel, branch, {
+        ...(strategy === undefined ? {} : { strategy }),
+        ...(commitMessage === undefined ? {} : { commitMessage }),
+      })
     } catch (error) {
+      if (error instanceof UpdateRecoveryError) {
+        return {
+          status: error.httpStatus,
+          body: {
+            error: error.message,
+            code: `update_${error.details.kind}`,
+            update: error.details,
+          },
+        }
+      }
       if (error instanceof GitError) {
         const lower = error.stderr.toLowerCase()
         if (lower.includes('not possible to fast-forward') || lower.includes('non-fast-forward')) {
@@ -1074,7 +1181,11 @@ export async function handleMergeCleanup(deps: RouteDeps, body: unknown): Promis
             },
           }
         }
-        if (lower.includes('would be overwritten by merge') || lower.includes('local changes')) {
+        if (
+          lower.includes('would be overwritten by merge')
+          || lower.includes('local changes')
+          || lower.includes('please commit your changes or stash them')
+        ) {
           return {
             status: 400,
             body: {
@@ -1093,7 +1204,10 @@ export async function handleMergeCleanup(deps: RouteDeps, body: unknown): Promis
     let branchOid: string | undefined
     let branchWarning: string | undefined
     try {
-      const deleted = await deleteBranchWithOid(deps.exec, facts.repoRoot, branch, false)
+      // Squash-merged commits are not an ancestor of HEAD in git's DAG, so
+      // safely force-delete (`-D`) after the squash commit has landed while
+      // still capturing the pre-delete tip OID for 8s undo restore.
+      const deleted = await deleteBranchWithOid(deps.exec, facts.repoRoot, branch, merged.strategy === 'squash')
       branchDeleted = true
       branchOid = deleted.oid
     } catch (error) {
@@ -1102,6 +1216,7 @@ export async function handleMergeCleanup(deps: RouteDeps, body: unknown): Promis
     invalidateAuthorCache(facts.repoRoot)
     const result: MergeCleanupResult = {
       merged: true,
+      strategy: merged.strategy,
       branch,
       targetBranch: merged.targetBranch,
       path: removed.path,
@@ -1569,10 +1684,13 @@ export async function handleCreateTag(deps: RouteDeps, body: unknown): Promise<R
  * @param body - parsed request body: `{ path }`.
  */
 export async function handleInspectWorktree(deps: RouteDeps, body: unknown): Promise<RouteOutcome> {
-  const parsed = readBody<InspectWorktreeBody>(body, ['path'], ['includeMerged'])
+  const parsed = readBody<InspectWorktreeBody>(body, ['path'], ['includeMerged', 'includeMergePreview'], ['targetPath'])
   if (isOutcome(parsed)) return parsed
-  const { path, includeMerged } = parsed
+  const { path, includeMerged, includeMergePreview, targetPath } = parsed
   if (!isAbsoluteDir(path)) return fail(400, '"path" must be an absolute directory')
+  if (targetPath !== undefined && !isAbsoluteDir(targetPath)) {
+    return fail(400, '"targetPath" must be an absolute directory')
+  }
   try {
     const facts = await probeRepo(deps.exec, path, deps.dirExists)
     if (facts === undefined) return fail(400, `"${path}" is not inside a git repository`)
@@ -1581,10 +1699,21 @@ export async function handleInspectWorktree(deps: RouteDeps, body: unknown): Pro
     if (includeMerged === true && !facts.main && facts.currentBranch !== '' && facts.currentBranch !== 'HEAD') {
       merged = await isBranchMergedIntoHead(deps.exec, facts.repoRoot, facts.currentBranch)
     }
+    let mergePreview: { canFastForward: boolean; pendingCommits: string[]; pendingCommitCount: number } | undefined
+    if (includeMergePreview === true && !facts.main && facts.currentBranch !== '' && facts.currentBranch !== 'HEAD') {
+      mergePreview = await inspectMergePreview(deps.exec, targetPath ?? facts.repoRoot, facts.currentBranch)
+    }
     const result: InspectWorktreeResult = {
       dirty: inspected.dirty,
       ...(inspected.ahead === undefined ? {} : { ahead: inspected.ahead }),
       ...(merged === undefined ? {} : { merged }),
+      ...(inspected.inProgressOp === undefined ? {} : { inProgressOp: inspected.inProgressOp }),
+      ...(inspected.conflicted === true ? { conflicted: true as const } : {}),
+      ...(mergePreview === undefined ? {} : {
+        canFastForward: mergePreview.canFastForward,
+        pendingCommits: mergePreview.pendingCommits,
+        pendingCommitCount: mergePreview.pendingCommitCount,
+      }),
     }
     return { status: 200, body: result }
   } catch (error) {
@@ -1785,7 +1914,7 @@ export async function handleArmDeferredWorktree(deps: RouteDeps, body: unknown):
     return fail(400, 'request body must be a JSON object')
   }
   const { pr: rawPr, ...scalarBody } = body as Record<string, unknown>
-  const parsed = readBody<Omit<ArmDeferredWorktreeBody, 'pr'>>(scalarBody, ['sessionId', 'repoPath', 'branch'], ['cutout', 'random', 'carryChanges'], ['name'])
+  const parsed = readBody<Omit<ArmDeferredWorktreeBody, 'pr'>>(scalarBody, ['sessionId', 'repoPath', 'branch'], ['cutout', 'random', 'carryChanges', 'fetchBase'], ['name'])
   if (isOutcome(parsed)) return parsed
   const parsedPr = parseDeferredPr(rawPr)
   if (parsedPr !== undefined && isOutcome(parsedPr)) return parsedPr
@@ -1808,6 +1937,7 @@ export async function handleArmDeferredWorktree(deps: RouteDeps, body: unknown):
       ...(custom !== undefined && custom !== '' ? { name: custom } : {}),
       ...(parsed.random === true ? { random: true } : {}),
       ...(parsed.carryChanges === true ? { carryChanges: true } : {}),
+      ...(parsed.fetchBase === true ? { fetchBase: true } : {}),
       ...(parsedPr === undefined ? {} : { pr: parsedPr }),
     })
     return { status: 200, body: { state } }

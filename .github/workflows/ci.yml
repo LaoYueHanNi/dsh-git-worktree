@@ -1,0 +1,52 @@
+# 持续集成质量门：对 main 的 push 与 PR 自动执行类型检查、单测、全量构建、兼容门禁、真实 git 冒烟与决策记录校验。
+name: ci
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4 # 从 package.json 的 packageManager 读取 pnpm 版本
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 类型检查
+        run: pnpm run typecheck
+
+      - name: 运行单元测试
+        run: pnpm test
+
+      - name: 全量构建
+        run: pnpm run build:all
+
+      - name: 兼容门禁校验
+        run: pnpm run check:compat
+
+      - name: 真实 Git 冒烟验证
+        run: node scripts/smoke.mjs
+
+      - name: 决策记录校验
+        run: node docs/decisions/check.mjs

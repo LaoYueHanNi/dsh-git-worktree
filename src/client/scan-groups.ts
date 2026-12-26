@@ -10,8 +10,66 @@
  * @module git-worktree/client/scan-groups
  */
 
-import type { WorktreeScanEntry } from '../wire.ts'
+import type { UpdateInProgressOp, WorktreeScanEntry } from '../wire.ts'
 import { pathKey } from './worktree-prune.ts'
+
+/** Per-worktree status facts used to prioritize and filter manager rows. */
+export interface WorktreeAttentionFact {
+  readonly dirty: number
+  readonly ahead: number | undefined
+  readonly merged?: boolean
+  readonly inProgressOp?: UpdateInProgressOp
+  readonly conflicted?: boolean
+}
+
+export type WorktreeAttentionMap = Readonly<Record<string, WorktreeAttentionFact | undefined>>
+
+/** Lightweight status filter tabs in the worktree manager modal. */
+export type WorktreeStatusFilter = 'all' | 'attention' | 'merged'
+
+/**
+ * Attention priority rank for sorting worktrees within each repository group
+ * (lower = more urgent):
+ * 0. Conflict or merge/rebase/cherry-pick/revert in progress
+ * 1. Uncommitted working-tree changes (`dirty > 0`)
+ * 2. Unpushed commits ahead of upstream (`ahead > 0`)
+ * 3. Merged into main HEAD and ready to clean (`merged === true`)
+ * 4. Clean / normal
+ */
+export function worktreeAttentionRank(
+  entry: WorktreeScanEntry,
+  fact?: WorktreeAttentionFact,
+): 0 | 1 | 2 | 3 | 4 {
+  if (fact?.conflicted === true || fact?.inProgressOp !== undefined || entry.inProgressOp !== undefined) {
+    return 0
+  }
+  if ((fact?.dirty ?? 0) > 0) return 1
+  if ((fact?.ahead ?? 0) > 0) return 2
+  if (fact?.merged === true) return 3
+  return 4
+}
+
+/** Whether a worktree scan entry matches the active manager status filter. */
+export function matchesWorktreeStatusFilter(
+  entry: WorktreeScanEntry,
+  filter: WorktreeStatusFilter,
+  fact?: WorktreeAttentionFact,
+): boolean {
+  if (filter === 'all') return true
+  if (entry.repoName === null) return false
+  if (filter === 'attention') return worktreeAttentionRank(entry, fact) <= 2
+  return fact?.merged === true
+}
+
+/** Filter scanned worktree entries by the active status filter. */
+export function filterScanEntriesByStatus(
+  entries: readonly WorktreeScanEntry[],
+  filter: WorktreeStatusFilter,
+  inspects?: WorktreeAttentionMap,
+): WorktreeScanEntry[] {
+  if (filter === 'all') return [...entries]
+  return entries.filter(entry => matchesWorktreeStatusFilter(entry, filter, inspects?.[entry.path]))
+}
 
 /** Target repository used when scoping the worktree manager modal to one repo. */
 export interface RepoScopeFilter {
@@ -92,11 +150,15 @@ function disambiguateRepoLabels(
 
 /** Group the scan for display: project groups first, official worktree groups
  * next, legacy groups behind them, repositories alphabetical within a source,
- * rows within a group by branch name, all numeric-aware so `feat/v2` sorts
- * past `feat/v10`. Same-named repositories with distinct `repoRoot` paths
- * stay in separate groups with disambiguated `displayName` labels. Grouping
- * is display-order only — the removal flows address rows by path. */
-export function groupScanEntries(entries: readonly WorktreeScanEntry[]): ScanGroup[] {
+ * rows within a group ordered by attention priority (conflicts/in-progress →
+ * dirty → unpushed ahead → merged → clean) and then numeric-aware branch name.
+ * Same-named repositories with distinct `repoRoot` paths stay in separate
+ * groups with disambiguated `displayName` labels. Grouping is display-order
+ * only — the removal flows address rows by path. */
+export function groupScanEntries(
+  entries: readonly WorktreeScanEntry[],
+  inspects?: WorktreeAttentionMap,
+): ScanGroup[] {
   const byKey = new Map<string, {
     source: 'legacy' | 'project' | 'official'
     repoName: string
@@ -157,7 +219,13 @@ export function groupScanEntries(entries: readonly WorktreeScanEntry[]): ScanGro
     })
     .map(([key, { source, repoName, repoRoot, list }]) => {
       const displayName = labelByKey.get(key)
-      const sortedEntries = list.slice().sort((a, b) => cmp(a.branch ?? '', b.branch ?? ''))
+      const sortedEntries = list.slice().sort((a, b) => {
+        const rankDiff = worktreeAttentionRank(a, inspects?.[a.path]) - worktreeAttentionRank(b, inspects?.[b.path])
+        if (rankDiff !== 0) return rankDiff
+        const byBranch = cmp(a.branch ?? '', b.branch ?? '')
+        if (byBranch !== 0) return byBranch
+        return cmp(a.path, b.path)
+      })
       if (displayName === undefined) {
         return { repoName, source, entries: sortedEntries }
       }

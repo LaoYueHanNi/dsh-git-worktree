@@ -409,6 +409,10 @@ export interface BranchMenuProps {
   defaultGraph?: boolean
   /** Bumped when branch facts, fetch, or update may have moved a ref. */
   branchEpoch?: number
+  /** True when the repository has 0 commits (unborn HEAD) and no branches yet. */
+  isEmptyRepo?: boolean
+  /** Create an explicit empty initial commit (`git commit --allow-empty -m "Initial commit"`). */
+  onInitialCommit?: () => Promise<string | undefined>
   /** True only on Windows when this linked-worktree session runs under a
    * restricted sandbox policy where external `.git` write grants are no-op. */
   sandboxGitWriteRestricted?: boolean
@@ -708,7 +712,7 @@ const clearTooltip = (button: HTMLButtonElement): void => {
  * @returns null while closed or unplaced; otherwise the portaled card (+flyout).
  */
 export function BranchMenu({
-  open, repoPath, repoRoot, anchorRef, rows, currentBranch, confirm, onSelect, canCreate, canAdopt, canWorktree, onWorktree, onCutWorktree, onRemoveWorktree, inWorktree = false, onMergeCleanup, worktreeRemovalBlocked, onCreate, onRename, onDelete, onDeleteRemote, onIntegrate, onCherryPickCommit, onRevertCommit, onResetCommit, onUndoCommit, onCreateTag, busy, onFetch, fetchBusy, onUpdate, onPush, onCheckoutPr, hasRemotes, updateBusy, onClose, defaultGraph = false, branchEpoch = 0, sandboxGitWriteRestricted = false, t,
+  open, repoPath, repoRoot, anchorRef, rows, currentBranch, confirm, onSelect, canCreate, canAdopt, canWorktree, onWorktree, onCutWorktree, onRemoveWorktree, inWorktree = false, onMergeCleanup, worktreeRemovalBlocked, onCreate, onRename, onDelete, onDeleteRemote, onIntegrate, onCherryPickCommit, onRevertCommit, onResetCommit, onUndoCommit, onCreateTag, busy, onFetch, fetchBusy, onUpdate, onPush, onCheckoutPr, hasRemotes, updateBusy, onClose, defaultGraph = false, branchEpoch = 0, isEmptyRepo = false, onInitialCommit, sandboxGitWriteRestricted = false, t,
 }: BranchMenuProps) {
   const cardRef = useRef<HTMLDivElement>(null)
   const favoriteScope = repoRoot ?? repoPath
@@ -820,6 +824,9 @@ export function BranchMenu({
    * (or closing the flyout) resets both — see the open-reset effect. */
   const [creating, setCreating] = useState(false)
   const [draft, setDraft] = useState('')
+  /** Explicit confirmation step for creating an empty initial commit in an unborn repo. */
+  const [confirmInitCommit, setConfirmInitCommit] = useState(false)
+  const [initCommitError, setInitCommitError] = useState<string | null>(null)
   /** The create's start point: the row context menu's cut base (新建/新建
    * 并检出 always stage it with the row's branch — the toolbar plus that
    * used to leave it undefined is gone, the undefined shape survives only
@@ -1052,6 +1059,8 @@ export function BranchMenu({
     setCreateCheckout(false)
     setRenaming(null)
     setCtx(null)
+    setConfirmInitCommit(false)
+    setInitCommitError(null)
     const currentRows = latestRows.current
     const current = groupRows(currentRows)
     const localPaths = collectFolderPaths(buildTree(current.localRows)).map(p => groupKey('local', p))
@@ -1832,6 +1841,7 @@ export function BranchMenu({
   const renderFavoriteLeaf = (entry: { row: BranchRow; displayName: string; actionKey: string }): React.ReactNode => {
     const { row, displayName, actionKey } = entry
     const shownLabel = row.kind === 'remote' ? actionKey : displayName
+    const running = row.kind === 'worktree' && row.path !== undefined && worktreeRemovalBlocked(row.path)
     return (
       <div
         key={`fav:${actionKey}`}
@@ -1853,6 +1863,14 @@ export function BranchMenu({
           style={{ paddingLeft: 8 + 12 + LEAF_CHEVRON_SLOT }}
           {...rowEvents(displayName)}
         >
+          {running && (
+            <span
+              className={css.menuRowRunningDot}
+              data-worktree-running="true"
+              title={t('manager.runningBadge')}
+              aria-label={t('manager.runningBadge')}
+            />
+          )}
           <span className={css.menuRowLabel}>{renderLabel(shownLabel)}</span>
           {renderArrows(row)}
           {displayName === currentBranch && <IconCheckOutlineRegular size={14} />}
@@ -1871,33 +1889,44 @@ export function BranchMenu({
    * session currently lives in keeps the trailing check + HEAD tint: it is
    * the "you are here" mark the local group no longer holds (its branch
    * was filed into THIS group). */
-  const renderFlatLeaf = (row: BranchRow, prefix: string): React.ReactNode => (
-    <div
-      key={`${prefix}${row.name}`}
-      className={rowClass(row.name)}
-      onContextMenu={(event) => {
-        event.preventDefault()
-        setCtx({ row, name: row.name, x: event.clientX, y: event.clientY })
-      }}
-    >
-      <button
-        type="button"
-        role="menuitem"
-        data-branch={row.name}
-        data-kind={row.kind}
-        className={css.menuRowButton}
-        title={row.path}
-        style={{ paddingLeft: 8 + 12 + LEAF_CHEVRON_SLOT }}
-        {...rowEvents(row.name)}
+  const renderFlatLeaf = (row: BranchRow, prefix: string): React.ReactNode => {
+    const running = row.kind === 'worktree' && row.path !== undefined && worktreeRemovalBlocked(row.path)
+    return (
+      <div
+        key={`${prefix}${row.name}`}
+        className={rowClass(row.name)}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          setCtx({ row, name: row.name, x: event.clientX, y: event.clientY })
+        }}
       >
-        <span className={css.menuRowLabel}>{row.name}</span>
-        {renderArrows(row)}
-        {row.name === currentBranch && <IconCheckOutlineRegular size={14} />}
-      </button>
-      {renderStarButton(row, row.name)}
-      {renderMoreButton(row, row.name)}
-    </div>
-  )
+        <button
+          type="button"
+          role="menuitem"
+          data-branch={row.name}
+          data-kind={row.kind}
+          className={css.menuRowButton}
+          title={row.path}
+          style={{ paddingLeft: 8 + 12 + LEAF_CHEVRON_SLOT }}
+          {...rowEvents(row.name)}
+        >
+          {running && (
+            <span
+              className={css.menuRowRunningDot}
+              data-worktree-running="true"
+              title={t('manager.runningBadge')}
+              aria-label={t('manager.runningBadge')}
+            />
+          )}
+          <span className={css.menuRowLabel}>{row.name}</span>
+          {renderArrows(row)}
+          {row.name === currentBranch && <IconCheckOutlineRegular size={14} />}
+        </button>
+        {renderStarButton(row, row.name)}
+        {renderMoreButton(row, row.name)}
+      </div>
+    )
+  }
 
   /** Recursive tree renderer. Linear chains — nodes that are neither a
    * branch nor a real fork — compress into the next row's label, so
@@ -2536,11 +2565,70 @@ export function BranchMenu({
               })()}
               {/* Two distinct empties: a filter that matched nothing
                 * ("no MATCHES") versus a menu with no rows at all — a
-                * detached HEAD's started worktree session, a fresh repo.
-                * "No matching branches" under zero rows would blame the
-                * search the user never typed. */}
-              {visible.length === 0
-                && <div className={css.menuEmpty}>{rows.length === 0 ? t('menuNoBranches') : t('menuNoMatches')}</div>}
+                * detached HEAD's started worktree session, or a freshly
+                * initialized 0-commit repo (unborn HEAD) which offers an
+                * explicit empty initial commit guide. */}
+              {visible.length === 0 && (
+                isEmptyRepo && needle === '' ? (
+                  <div className={css.menuEmptyRepo} role="status" data-empty-repo-guide>
+                    <p className={css.menuEmptyRepoText}>{t('emptyRepoMenuGuide')}</p>
+                    {onInitialCommit !== undefined && (
+                      confirmInitCommit ? (
+                        <div className={css.menuEmptyRepoConfirm}>
+                          <p className={css.menuEmptyRepoNote}>{t('emptyRepoInitConfirmNote')}</p>
+                          <div className={css.menuEmptyRepoActions}>
+                            <button
+                              type="button"
+                              className={css.menuEmptyRepoCancelBtn}
+                              disabled={busy}
+                              onClick={() => {
+                                setConfirmInitCommit(false)
+                                setInitCommitError(null)
+                              }}
+                            >
+                              {t('actionCancel')}
+                            </button>
+                            <button
+                              type="button"
+                              className={css.menuEmptyRepoConfirmBtn}
+                              disabled={busy}
+                              onClick={() => {
+                                setInitCommitError(null)
+                                void onInitialCommit().then((err) => {
+                                  if (err !== undefined) {
+                                    setInitCommitError(err)
+                                    return
+                                  }
+                                  setConfirmInitCommit(false)
+                                })
+                              }}
+                            >
+                              {busy ? t('emptyRepoInitBusy') : t('emptyRepoInitConfirmBtn')}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className={css.menuEmptyRepoTriggerBtn}
+                          disabled={busy}
+                          onClick={() => {
+                            setInitCommitError(null)
+                            setConfirmInitCommit(true)
+                          }}
+                        >
+                          {t('emptyRepoInitTrigger')}
+                        </button>
+                      )
+                    )}
+                    {initCommitError !== null && (
+                      <p className={css.menuCreateHintBad} role="alert">{initCommitError}</p>
+                    )}
+                  </div>
+                ) : (
+                  <div className={css.menuEmpty}>{rows.length === 0 ? t('menuNoBranches') : t('menuNoMatches')}</div>
+                )
+              )}
             </div>
             <div className={css.menuSearchWrap}>
               <input

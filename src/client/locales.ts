@@ -394,10 +394,26 @@ export type GitWorktreeKey =
   | 'mergeCleanup.confirm'
   | 'mergeCleanup.busy'
   | 'mergeCleanup.done'
+  | 'mergeCleanup.doneMerge'
+  | 'mergeCleanup.doneSquash'
   | 'mergeCleanup.doneBranchKept'
   | 'mergeCleanup.dirtyBlocked'
   | 'mergeCleanup.notFastForward'
   | 'mergeCleanup.mainDirty'
+  | 'mergeCleanup.pendingCommits'
+  | 'mergeCleanup.divergedHint'
+  | 'mergeCleanup.strategyLabel'
+  | 'mergeCleanup.strategyGroupAria'
+  | 'mergeCleanup.strategyFfOnly'
+  | 'mergeCleanup.strategyFfOnlyDesc'
+  | 'mergeCleanup.strategyFfOnlyDivergedBadge'
+  | 'mergeCleanup.strategyMerge'
+  | 'mergeCleanup.strategyMergeDesc'
+  | 'mergeCleanup.strategySquash'
+  | 'mergeCleanup.strategySquashDesc'
+  | 'mergeCleanup.squashMessageLabel'
+  | 'mergeCleanup.squashMessagePlaceholder'
+  | 'mergeCleanup.squashDeleteNote'
   | 'deleteBranchForceAsk'
   | 'deleteBranchForceAskUnknown'
   | 'deleteBranchForceConfirm'
@@ -408,11 +424,19 @@ export type GitWorktreeKey =
   | 'carryChangesLabel'
   | 'carryChangesHint'
   | 'carryWarning'
+  | 'fetchBaseLabel'
+  | 'fetchBaseHint'
   | 'postCreateCommandWarning'
   | 'cardPostCreateCommandLabel'
   | 'cardPostCreateCommandPlaceholder'
   | 'cardPostCreateCommandHint'
   | 'emptyRepoWorktreeHint'
+  | 'emptyRepoMenuGuide'
+  | 'emptyRepoInitTrigger'
+  | 'emptyRepoInitConfirmNote'
+  | 'emptyRepoInitConfirmBtn'
+  | 'emptyRepoInitBusy'
+  | 'emptyRepoInitDone'
   | 'manager.cleanMerged'
   | 'manager.cleanMergedTitle'
   | 'manager.cleanMergedDesc'
@@ -629,6 +653,23 @@ export type GitWorktreeKey =
   | 'deleteRemoteBranchDone'
   | 'deleteRemoteFailRefused'
   | 'deleteRemoteFailNotFound'
+  | 'manager.filterAll'
+  | 'manager.filterAttention'
+  | 'manager.filterMerged'
+  | 'manager.filterEmpty'
+  | 'manager.filterReset'
+  | 'manager.ahead.one'
+  | 'manager.ahead.other'
+  | 'manager.conflictedBadge'
+  | 'manager.opMerge'
+  | 'manager.opRebase'
+  | 'manager.opCherryPick'
+  | 'manager.opRevert'
+  | 'manager.opMergeConflict'
+  | 'manager.opRebaseConflict'
+  | 'manager.opCherryPickConflict'
+  | 'manager.opRevertConflict'
+  | 'graphOpenCommitInBrowser'
 
 /** English dictionary — complete by construction. */
 export const en: Record<GitWorktreeKey, string> = {
@@ -1015,15 +1056,31 @@ export const en: Record<GitWorktreeKey, string> = {
   'worktreeRemove.forceDeleteBtn': 'Force delete branch',
   'worktreeRemove.keepBranchBtn': 'Keep branch',
   ctxMergeCleanup: 'Merge into current & clean up',
-  'mergeCleanup.title': 'Fast-forward merge & clean up',
-  'mergeCleanup.desc': 'Fast-forward merge {branch} into {target}, then remove the worktree and delete the local branch.',
+  'mergeCleanup.title': 'Merge & clean up worktree',
+  'mergeCleanup.desc': 'Merge {branch} into {target}, then remove the worktree and delete the local branch.',
   'mergeCleanup.confirm': 'Merge & clean up',
   'mergeCleanup.busy': 'Merging & cleaning…',
   'mergeCleanup.done': 'Fast-forwarded {branch} into {target} and cleaned up worktree & branch',
-  'mergeCleanup.doneBranchKept': 'Fast-forwarded {branch} into {target} and removed worktree, but branch was not deleted: {warning}',
+  'mergeCleanup.doneMerge': 'Merged {branch} into {target} and cleaned up worktree & branch',
+  'mergeCleanup.doneSquash': 'Squash-merged {branch} into {target} and cleaned up worktree & branch',
+  'mergeCleanup.doneBranchKept': 'Merged {branch} into {target} and removed worktree, but branch was not deleted: {warning}',
   'mergeCleanup.dirtyBlocked': 'Worktree has {n} uncommitted file(s). Commit or discard changes before merging.',
-  'mergeCleanup.notFastForward': 'Branch {branch} has diverged and cannot fast-forward. Worktree and working tree were left untouched.',
+  'mergeCleanup.notFastForward': 'Branch {branch} has diverged and cannot fast-forward. Switch to Merge commit or Squash merge below.',
   'mergeCleanup.mainDirty': 'Current checkout has uncommitted changes that would conflict. Clean or commit them first.',
+  'mergeCleanup.pendingCommits': '{n} commit(s) to merge',
+  'mergeCleanup.divergedHint': 'Branch {branch} has diverged from {target} and cannot fast-forward. Choose Merge commit or Squash merge instead.',
+  'mergeCleanup.strategyLabel': 'Merge strategy',
+  'mergeCleanup.strategyGroupAria': 'Merge strategy',
+  'mergeCleanup.strategyFfOnly': 'Fast-forward',
+  'mergeCleanup.strategyFfOnlyDesc': 'Advance the target branch linearly with no merge commit. Available only when not diverged.',
+  'mergeCleanup.strategyFfOnlyDivergedBadge': 'Diverged',
+  'mergeCleanup.strategyMerge': 'Merge commit',
+  'mergeCleanup.strategyMergeDesc': 'Create a merge commit preserving branch history. Conflicts open the resolver without removing the worktree.',
+  'mergeCleanup.strategySquash': 'Squash merge',
+  'mergeCleanup.strategySquashDesc': 'Combine all branch changes into a single commit on the target branch.',
+  'mergeCleanup.squashMessageLabel': 'Commit message',
+  'mergeCleanup.squashMessagePlaceholder': 'Leave blank to use the default message from pending commit titles',
+  'mergeCleanup.squashDeleteNote': 'After squashing, Git does not treat {branch} as merged; cleanup removes it via git branch -D (undoable for 8s).',
   deleteBranchForceAsk: 'Branch {branch} is not fully merged ({n} commit(s) ahead). Force-delete?',
   deleteBranchForceAskUnknown: 'Branch {branch} is not fully merged. Force-delete?',
   deleteBranchForceConfirm: 'Force delete',
@@ -1034,11 +1091,19 @@ export const en: Record<GitWorktreeKey, string> = {
   carryChangesLabel: 'Carry uncommitted changes',
   carryChangesHint: 'Copies tracked diffs and untracked files into the new worktree without modifying the source checkout.',
   carryWarning: 'Some uncommitted changes could not be carried: {message}',
+  fetchBaseLabel: 'Fetch latest base commits before creating',
+  fetchBaseHint: 'Fetches only the selected base branch from its remote first; aborts creation cleanly if the fetch fails.',
   postCreateCommandWarning: 'Post-create command did not succeed: {message}',
   cardPostCreateCommandLabel: 'Post-create command',
   cardPostCreateCommandPlaceholder: 'Leave blank to disable, e.g. pnpm install',
   cardPostCreateCommandHint: 'Shell command run inside freshly created worktrees (60s timeout; read only from this setting, never from repository files).',
   emptyRepoWorktreeHint: 'This repository has no commits yet. Create an initial commit before adding an isolated worktree.',
+  emptyRepoMenuGuide: 'This repository has no commits yet (unborn HEAD). Create an empty initial commit to start branching or adding worktrees.',
+  emptyRepoInitTrigger: 'Create initial empty commit…',
+  emptyRepoInitConfirmNote: 'Runs `git commit --allow-empty -m "Initial commit"`. Existing working-tree and staged files will NOT be added or committed.',
+  emptyRepoInitConfirmBtn: 'Confirm empty commit',
+  emptyRepoInitBusy: 'Creating initial commit…',
+  emptyRepoInitDone: 'Initial empty commit created',
   'manager.cleanMerged': 'Clean merged',
   'manager.cleanMergedTitle': 'Clean up merged worktrees',
   'manager.cleanMergedDesc': 'These worktrees are clean, idle, plugin-managed, and fully merged into main HEAD. Their worktrees and local branches will be removed.',
@@ -1255,6 +1320,23 @@ export const en: Record<GitWorktreeKey, string> = {
   deleteRemoteBranchDone: 'Deleted remote branch {branch}',
   deleteRemoteFailRefused: 'The remote refused to delete this branch (it may be protected or blocked by a server hook): {detail}',
   deleteRemoteFailNotFound: 'Remote branch {branch} no longer exists on the remote.',
+  'manager.filterAll': 'All',
+  'manager.filterAttention': 'Needs attention',
+  'manager.filterMerged': 'Merged',
+  'manager.filterEmpty': 'No worktrees match this filter.',
+  'manager.filterReset': 'Show all',
+  'manager.ahead.one': '{n} unpushed',
+  'manager.ahead.other': '{n} unpushed',
+  'manager.conflictedBadge': 'Conflicted',
+  'manager.opMerge': 'Merging',
+  'manager.opRebase': 'Rebasing',
+  'manager.opCherryPick': 'Cherry-picking',
+  'manager.opRevert': 'Reverting',
+  'manager.opMergeConflict': 'Merge conflict',
+  'manager.opRebaseConflict': 'Rebase conflict',
+  'manager.opCherryPickConflict': 'Cherry-pick conflict',
+  'manager.opRevertConflict': 'Revert conflict',
+  graphOpenCommitInBrowser: 'Open commit in browser',
 }
 
 /** 中文词典。 */
@@ -1642,15 +1724,31 @@ export const zh: Record<GitWorktreeKey, string> = {
   'worktreeRemove.forceDeleteBtn': '强制删除分支',
   'worktreeRemove.keepBranchBtn': '保留分支',
   ctxMergeCleanup: '合并到当前分支并清理',
-  'mergeCleanup.title': '快进合并并清理工作树',
-  'mergeCleanup.desc': '将 {branch} 快进合并到当前分支 {target}，成功后移除工作树并删除本地分支。',
+  'mergeCleanup.title': '合并并清理工作树',
+  'mergeCleanup.desc': '将 {branch} 合并到当前分支 {target}，成功后移除工作树并删除本地分支。',
   'mergeCleanup.confirm': '合并并清理',
   'mergeCleanup.busy': '合并清理中…',
   'mergeCleanup.done': '已将 {branch} 快进合并到 {target} 并清理工作树与分支',
-  'mergeCleanup.doneBranchKept': '已将 {branch} 快进合并到 {target} 并移除工作树，但未能删除分支：{warning}',
+  'mergeCleanup.doneMerge': '已将 {branch} 合并到 {target} 并清理工作树与分支',
+  'mergeCleanup.doneSquash': '已将 {branch} 压缩合并到 {target} 并清理工作树与分支',
+  'mergeCleanup.doneBranchKept': '已将 {branch} 合并到 {target} 并移除工作树，但未能删除分支：{warning}',
   'mergeCleanup.dirtyBlocked': '工作树存在 {n} 个未提交文件，无法合并并清理。请先提交或清理改动。',
-  'mergeCleanup.notFastForward': '分支 {branch} 与当前分支已分叉，无法快进合并，工作树与现场已保持原状。',
+  'mergeCleanup.notFastForward': '分支 {branch} 与当前分支已分叉，无法快进合并，请在下方改选「合并提交」或「压缩为单次提交」。',
   'mergeCleanup.mainDirty': '当前工作区有未提交改动会与合并冲突，请先处理当前目录的改动。',
+  'mergeCleanup.pendingCommits': '待合入 {n} 个提交',
+  'mergeCleanup.divergedHint': '分支 {branch} 与 {target} 已分叉，无法快进合并，请选择「合并提交」或「压缩为单次提交」。',
+  'mergeCleanup.strategyLabel': '合并策略',
+  'mergeCleanup.strategyGroupAria': '合并策略',
+  'mergeCleanup.strategyFfOnly': '快进合并',
+  'mergeCleanup.strategyFfOnlyDesc': '线性推进目标分支，不产生合并提交；仅在未分叉时可用。',
+  'mergeCleanup.strategyFfOnlyDivergedBadge': '已分叉',
+  'mergeCleanup.strategyMerge': '合并提交',
+  'mergeCleanup.strategyMergeDesc': '保留分支提交历史并生成合并提交；遇冲突保留现场并进入冲突解决界面，绝不误删工作树。',
+  'mergeCleanup.strategySquash': '压缩为单次提交',
+  'mergeCleanup.strategySquashDesc': '将分支全部改动压缩为目标分支上的一次新提交。',
+  'mergeCleanup.squashMessageLabel': '提交说明',
+  'mergeCleanup.squashMessagePlaceholder': '留空则按待合入提交标题自动拼接纯文本说明',
+  'mergeCleanup.squashDeleteNote': '压缩合并后 Git 不会将 {branch} 识别为已合并，清理阶段将通过 -D 移除该已压缩分支（清理后 8 秒内仍可点击「撤回」恢复）。',
   deleteBranchForceAsk: '分支 {branch} 尚未完全合并（领先 {n} 个提交）。确认强制删除？',
   deleteBranchForceAskUnknown: '分支 {branch} 尚未完全合并。确认强制删除？',
   deleteBranchForceConfirm: '强制删除',
@@ -1661,11 +1759,19 @@ export const zh: Record<GitWorktreeKey, string> = {
   carryChangesLabel: '带入当前未提交改动',
   carryChangesHint: '将当前目录的修改与未跟踪文件复制到新工作树，不改动主仓库现场。',
   carryWarning: '部分未提交改动未能带入新工作树：{message}',
+  fetchBaseLabel: '创建前先拉取基线最新提交',
+  fetchBaseHint: '仅拉取所选基线对应的单个远程分支；若拉取失败将中止创建且不留残余目录。',
   postCreateCommandWarning: '新建工作树初始化命令未成功执行：{message}',
   cardPostCreateCommandLabel: '创建后初始化命令',
   cardPostCreateCommandPlaceholder: '留空关闭，例如 pnpm install',
   cardPostCreateCommandHint: '新建工作树后自动在其中运行的本机命令（60 秒超时；仅从此处全局配置读取，不会自动执行仓库脚本）。',
   emptyRepoWorktreeHint: '当前仓库还没有任何提交，请先完成首次提交后再创建隔离工作树。',
+  emptyRepoMenuGuide: '当前仓库刚初始化，尚无任何提交（unborn HEAD）。创建初始空提交后即可正常建树或新建分支。',
+  emptyRepoInitTrigger: '创建初始空提交…',
+  emptyRepoInitConfirmNote: '将执行 `git commit --allow-empty -m "Initial commit"`，绝不会暂存或提交工作区已有文件。',
+  emptyRepoInitConfirmBtn: '确认创建空提交',
+  emptyRepoInitBusy: '正在创建初始空提交…',
+  emptyRepoInitDone: '已创建初始空提交',
   'manager.cleanMerged': '清理已合并',
   'manager.cleanMergedTitle': '清理已合并的工作树',
   'manager.cleanMergedDesc': '以下工作树干净、非运行中、非官方创建，且分支已完全合并到主仓库 HEAD，将一并移除并删除其本地分支。',
@@ -1882,4 +1988,21 @@ export const zh: Record<GitWorktreeKey, string> = {
   deleteRemoteBranchDone: '已删除远程分支 {branch}',
   deleteRemoteFailRefused: '远程仓库拒绝删除该分支（可能为受保护分支或服务端钩子拦截）：{detail}',
   deleteRemoteFailNotFound: '远程分支 {branch} 在远端已不存在。',
+  'manager.filterAll': '全部',
+  'manager.filterAttention': '需要关注',
+  'manager.filterMerged': '已合并',
+  'manager.filterEmpty': '当前筛选条件下没有工作树。',
+  'manager.filterReset': '查看全部',
+  'manager.ahead.one': '领先 {n} 提交',
+  'manager.ahead.other': '领先 {n} 提交',
+  'manager.conflictedBadge': '存在冲突',
+  'manager.opMerge': '合并中',
+  'manager.opRebase': '变基中',
+  'manager.opCherryPick': '拣选中',
+  'manager.opRevert': '还原中',
+  'manager.opMergeConflict': '合并冲突',
+  'manager.opRebaseConflict': '变基冲突',
+  'manager.opCherryPickConflict': '拣选冲突',
+  'manager.opRevertConflict': '还原冲突',
+  graphOpenCommitInBrowser: '在浏览器打开 Commit',
 }

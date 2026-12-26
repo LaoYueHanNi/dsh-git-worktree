@@ -20,10 +20,13 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { BranchEntry, DeferredWorktreeSpec, RepoStatus } from '../wire.ts'
 import { branchNameIssue } from '../normalize.ts'
 import { closeWorktreeAction, getWorktreeAction, subscribeWorktreeAction } from './action-bus.ts'
-import { fetchStatus, requestGroupWorktrees, requestInspectWorktree, requestRestoreBranch, requestWorktree, requestWorktreeCutout } from './api.ts'
+import { fetchStatus, requestGroupWorktrees, requestInitialCommit, requestInspectWorktree, requestRestoreBranch, requestWorktree, requestWorktreeCutout } from './api.ts'
+import { branchHasRemoteBase } from './branch-tree.ts'
 import { deleteBranchAfterRemoval } from './worktree-remove-flow.ts'
 import { CheckoutPrModal } from './CheckoutPrModal.tsx'
+import { explainFetchFailure, type FetchFailureKind } from './fetch-error.ts'
 import { explainGitOpFailure } from './git-error.ts'
+import type { GitWorktreeKey } from './locales.ts'
 import { RemoveConfirmModal } from './RemoveConfirmModal.tsx'
 import type { AdoptWorktreeOptions } from './slots.ts'
 import { emitToast } from './toast-bus.ts'
@@ -41,6 +44,7 @@ export interface WorktreeActionHostInjected {
   readonly adoptWorktree: (path: string, options?: AdoptWorktreeOptions) => Promise<void>
   readonly isSwitchSessionDirectory?: (() => boolean) | undefined
   readonly armDeferredWorktree?: ((spec: DeferredWorktreeSpec, options?: AdoptWorktreeOptions) => Promise<void>) | undefined
+  readonly captureBlankSessionDraft?: (() => string | undefined) | undefined
   readonly currentSessionPath?: (() => string | undefined) | undefined
   readonly hasStandaloneWorkspace?: ((path: string) => boolean) | undefined
   readonly trackCurrentSessionPr?: ((url: string) => void) | undefined
@@ -52,7 +56,23 @@ export interface WorktreeActionHostInjected {
   readonly onWorktreeRemoved: (path: string) => void
 }
 
+const FETCH_FAIL = {
+  remotePathMissing: 'fetchFailRemotePathMissing',
+  remoteNotFound: 'fetchFailRemoteNotFound',
+  remoteAuthFailed: 'fetchFailRemoteAuthFailed',
+  remoteUnreachable: 'fetchFailRemoteUnreachable',
+  remoteUnknown: 'fetchFailRemoteUnknown',
+} as const satisfies Record<FetchFailureKind, GitWorktreeKey>
+
 function describeWorktreeError(raw: string, fallbackBranch: string, t: PropsLocale<'git-worktree'>['t']): string {
+  const fetchFailure = explainFetchFailure(raw)
+  if (fetchFailure !== null) {
+    return t(FETCH_FAIL[fetchFailure.kind], {
+      remote: fetchFailure.remote ?? t('fetchFailRemoteUnnamed'),
+      path: fetchFailure.path ?? '',
+      url: fetchFailure.url ?? '',
+    })
+  }
   const failure = explainGitOpFailure(raw)
   if (failure?.kind === 'worktreeOccupied') {
     return t('gitFailWorktreeOccupied', { branch: failure.branch ?? fallbackBranch })
@@ -265,6 +285,7 @@ interface CreateModalProps {
   readonly adoptWorktree: (path: string, options?: AdoptWorktreeOptions) => Promise<void>
   readonly isSwitchSessionDirectory?: (() => boolean) | undefined
   readonly armDeferredWorktree?: ((spec: DeferredWorktreeSpec, options?: AdoptWorktreeOptions) => Promise<void>) | undefined
+  readonly captureBlankSessionDraft?: (() => string | undefined) | undefined
   readonly pruneWorktrees?: ((createdPath: string) => Promise<PruneSummaryLike | undefined>) | undefined
   readonly onCreated: (path: string) => void
   readonly onClose: () => void
@@ -292,6 +313,7 @@ function CreateWorktreeModal({
   adoptWorktree,
   isSwitchSessionDirectory,
   armDeferredWorktree,
+  captureBlankSessionDraft,
   pruneWorktrees,
   onCreated,
   onClose,
@@ -304,13 +326,23 @@ function CreateWorktreeModal({
   const [cutoutBase, setCutoutBase] = useState<string | null>(null)
   const [cutoutDraft, setCutoutDraft] = useState('')
   const [carryChanges, setCarryChanges] = useState(false)
+  const [fetchBase, setFetchBase] = useState(false)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
+  const [confirmInitCommit, setConfirmInitCommit] = useState(false)
+  const [initBusy, setInitBusy] = useState(false)
+  const [initError, setInitError] = useState<string | null>(null)
+  const [statusReloadTick, setStatusReloadTick] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const cutoutInputRef = useRef<HTMLInputElement>(null)
+  const capturedDraftRef = useRef<string | undefined>(undefined)
   const tRef = useRef(t)
   tRef.current = t
+
+  useEffect(() => {
+    capturedDraftRef.current = captureBlankSessionDraft?.()
+  }, [captureBlankSessionDraft, repoPath])
 
   useEffect(() => {
     let active = true
@@ -320,6 +352,10 @@ function CreateWorktreeModal({
     setCutoutBase(null)
     setCutoutDraft('')
     setCarryChanges(false)
+    setFetchBase(false)
+    setConfirmInitCommit(false)
+    setInitBusy(false)
+    setInitError(null)
     setQuery('')
     void fetchStatus(repoPath).then((result) => {
       if (!active) return
@@ -334,7 +370,7 @@ function CreateWorktreeModal({
       setStatus(result)
     })
     return () => { active = false }
-  }, [repoPath])
+  }, [repoPath, statusReloadTick])
 
   useEffect(() => {
     if (status !== null && cutoutBase === null) inputRef.current?.focus()
@@ -372,8 +408,23 @@ function CreateWorktreeModal({
   }, [status, lower])
 
   const isEmptyRepo = status !== null && status.branches.length === 0
+  const repoHasAnyRemoteBase = useMemo(() => {
+    if (status === null) return false
+    return status.branches.some(entry =>
+      entry.kind === 'remote'
+      || (entry.kind === 'local' && entry.upstream !== undefined && entry.upstream.trim() !== '' && entry.upstreamGone !== true),
+    )
+  }, [status])
+  const cutoutHasRemoteBase = status !== null && cutoutBase !== null && branchHasRemoteBase(status.branches, cutoutBase)
   const hasCutoutRow = !isEmptyRepo && trimmed === ''
   const totalOptions = (hasCutoutRow ? 1 : 0) + filteredBranches.length
+
+  const resolveInitialDraft = (): string | undefined => {
+    const live = captureBlankSessionDraft?.()
+    if (live !== undefined && live.trim() !== '') return live
+    const cached = capturedDraftRef.current
+    return cached !== undefined && cached.trim() !== '' ? cached : undefined
+  }
 
   useEffect(() => {
     setActiveIndex(0)
@@ -395,11 +446,13 @@ function CreateWorktreeModal({
       carryWarning?: string
       postCreateCommandWarning?: string
     },
+    initialDraft?: string,
   ): Promise<void> => {
     onCreated(targetPath)
     const adoptOpts: AdoptWorktreeOptions = {
       ...(status === null ? {} : { repoRoot: status.repoRoot }),
       ...(workspaceId === undefined ? {} : { preferredWorkspaceId: workspaceId }),
+      ...(initialDraft === undefined ? {} : { initialDraft }),
     }
     await adoptWorktree(targetPath, Object.keys(adoptOpts).length === 0 ? undefined : adoptOpts)
     if (warnings?.fetchWarning !== undefined) emitToast(t('fetchWarning', { message: warnings.fetchWarning }))
@@ -417,11 +470,12 @@ function CreateWorktreeModal({
     onClose()
   }
 
-  const armDeferred = (spec: DeferredWorktreeSpec): void => {
+  const armDeferred = (spec: DeferredWorktreeSpec, initialDraft?: string): void => {
     if (armDeferredWorktree === undefined || status === null) return
     void armDeferredWorktree(spec, {
       repoRoot: status.repoRoot,
       ...(workspaceId === undefined ? {} : { preferredWorkspaceId: workspaceId }),
+      ...(initialDraft === undefined ? {} : { initialDraft }),
     }).then(
       () => {
         setCreating(false)
@@ -430,6 +484,28 @@ function CreateWorktreeModal({
       (reason: unknown) => {
         setCreating(false)
         setCreateError(reason instanceof Error ? reason.message : String(reason))
+      },
+    )
+  }
+
+  const submitInitialCommit = (): void => {
+    if (initBusy || creating) return
+    setInitBusy(true)
+    setInitError(null)
+    void requestInitialCommit(repoPath).then(
+      (result) => {
+        setInitBusy(false)
+        if (!result.ok) {
+          setInitError(result.error)
+          return
+        }
+        setConfirmInitCommit(false)
+        emitToast(t('emptyRepoInitDone'), 'success')
+        setStatusReloadTick(tick => tick + 1)
+      },
+      (reason: unknown) => {
+        setInitBusy(false)
+        setInitError(reason instanceof Error ? reason.message : String(reason))
       },
     )
   }
@@ -451,19 +527,41 @@ function CreateWorktreeModal({
   const submitCutout = (): void => {
     if (creating || status === null || isEmptyRepo || cutoutBase === null || cutoutDraftError !== null) return
     const custom = cutoutDraft.trim()
+    const initialDraft = resolveInitialDraft()
+    const shouldFetchBase = fetchBase && branchHasRemoteBase(status.branches, cutoutBase)
     setCreating(true)
     setCreateError(null)
     if (isSwitchSessionDirectory?.() === true && armDeferredWorktree !== undefined) {
       armDeferred(
         custom === ''
-          ? { repoPath, branch: cutoutBase, cutout: true, random: true, ...(carryChanges ? { carryChanges: true } : {}) }
-          : { repoPath, branch: cutoutBase, cutout: true, name: custom, ...(carryChanges ? { carryChanges: true } : {}) },
+          ? {
+              repoPath,
+              branch: cutoutBase,
+              cutout: true,
+              random: true,
+              ...(carryChanges ? { carryChanges: true } : {}),
+              ...(shouldFetchBase ? { fetchBase: true } : {}),
+            }
+          : {
+              repoPath,
+              branch: cutoutBase,
+              cutout: true,
+              name: custom,
+              ...(carryChanges ? { carryChanges: true } : {}),
+              ...(shouldFetchBase ? { fetchBase: true } : {}),
+            },
+        initialDraft,
       )
       return
     }
+    const createOpts = {
+      ...(carryChanges ? { carryChanges: true } : {}),
+      ...(shouldFetchBase ? { fetchBase: true } : {}),
+    }
+    const hasCreateOpts = Object.keys(createOpts).length > 0
     const call = custom === ''
-      ? requestWorktreeCutout(repoPath, cutoutBase, undefined, { random: true, ...(carryChanges ? { carryChanges: true } : {}) })
-      : requestWorktreeCutout(repoPath, cutoutBase, custom, carryChanges ? { carryChanges: true } : undefined)
+      ? requestWorktreeCutout(repoPath, cutoutBase, undefined, { random: true, ...createOpts })
+      : requestWorktreeCutout(repoPath, cutoutBase, custom, hasCreateOpts ? createOpts : undefined)
     void call.then(
       async (result) => {
         if (!result.ok) {
@@ -472,7 +570,7 @@ function CreateWorktreeModal({
           return
         }
         try {
-          await finishWorktree(result.path, result)
+          await finishWorktree(result.path, result, initialDraft)
         } catch (reason: unknown) {
           setCreating(false)
           setCreateError(reason instanceof Error ? reason.message : String(reason))
@@ -488,10 +586,11 @@ function CreateWorktreeModal({
   const pickBranch = (entry: BranchEntry): void => {
     if (creating || status === null || isEmptyRepo) return
     setCreateError(null)
+    const initialDraft = resolveInitialDraft()
     const existingWt = worktreeByBranch.get(entry.name)
     if (existingWt !== undefined) {
       setCreating(true)
-      void finishWorktree(existingWt).catch((reason: unknown) => {
+      void finishWorktree(existingWt, undefined, initialDraft).catch((reason: unknown) => {
         setCreating(false)
         setCreateError(reason instanceof Error ? reason.message : String(reason))
       })
@@ -503,6 +602,7 @@ function CreateWorktreeModal({
       openCutoutPrompt(entry.name)
       return
     }
+    const shouldFetchBase = fetchBase && branchHasRemoteBase(status.branches, entry.name)
     setCreating(true)
     if (isSwitchSessionDirectory?.() === true && armDeferredWorktree !== undefined) {
       armDeferred({
@@ -510,10 +610,16 @@ function CreateWorktreeModal({
         branch: entry.name,
         cutout: false,
         ...(carryChanges ? { carryChanges: true } : {}),
-      })
+        ...(shouldFetchBase ? { fetchBase: true } : {}),
+      }, initialDraft)
       return
     }
-    void requestWorktree(repoPath, entry.name, carryChanges ? { carryChanges: true } : undefined).then(
+    const createOpts = {
+      ...(carryChanges ? { carryChanges: true } : {}),
+      ...(shouldFetchBase ? { fetchBase: true } : {}),
+    }
+    const hasCreateOpts = Object.keys(createOpts).length > 0
+    void requestWorktree(repoPath, entry.name, hasCreateOpts ? createOpts : undefined).then(
       async (result) => {
         if (!result.ok) {
           setCreating(false)
@@ -521,7 +627,7 @@ function CreateWorktreeModal({
           return
         }
         try {
-          await finishWorktree(result.path, result)
+          await finishWorktree(result.path, result, initialDraft)
         } catch (reason: unknown) {
           setCreating(false)
           setCreateError(reason instanceof Error ? reason.message : String(reason))
@@ -535,7 +641,7 @@ function CreateWorktreeModal({
   }
 
   const handleClose = (): void => {
-    if (creating) return
+    if (creating || initBusy) return
     onClose()
   }
 
@@ -597,7 +703,49 @@ function CreateWorktreeModal({
               {creating && cutoutBase === null && <div className={css.status} role="status">{t('createModal.creating')}</div>}
               {createError !== null && cutoutBase === null && <div className={css.error} role="alert">{createError}</div>}
               {isEmptyRepo ? (
-                <div className={css.emptyRepo} role="status">{t('emptyRepoWorktreeHint')}</div>
+                <div className={css.emptyRepo} role="status">
+                  <div>{t('emptyRepoWorktreeHint')}</div>
+                  {confirmInitCommit ? (
+                    <div className={css.emptyRepoConfirm}>
+                      <p className={css.emptyRepoNote}>{t('emptyRepoInitConfirmNote')}</p>
+                      <div className={css.emptyRepoActions}>
+                        <Button
+                          variant="outline"
+                          disabled={initBusy}
+                          onClick={() => {
+                            setConfirmInitCommit(false)
+                            setInitError(null)
+                          }}
+                        >
+                          {t('cancel')}
+                        </Button>
+                        <Button
+                          variant="primary"
+                          disabled={initBusy}
+                          onClick={submitInitialCommit}
+                        >
+                          {initBusy ? t('emptyRepoInitBusy') : t('emptyRepoInitConfirmBtn')}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className={css.emptyRepoActions}>
+                      <Button
+                        variant="outline"
+                        disabled={initBusy}
+                        onClick={() => {
+                          setInitError(null)
+                          setConfirmInitCommit(true)
+                        }}
+                      >
+                        {t('emptyRepoInitTrigger')}
+                      </Button>
+                    </div>
+                  )}
+                  {initError !== null && (
+                    <div className={css.error} role="alert">{initError}</div>
+                  )}
+                </div>
               ) : (
                 <div ref={listRef} className={css.list} role="listbox">
                   {hasCutoutRow && (
@@ -653,6 +801,17 @@ function CreateWorktreeModal({
                   disabled={creating || isEmptyRepo}
                 />
                 <p className={css.carryHint}>{t('carryChangesHint')}</p>
+                {!isEmptyRepo && repoHasAnyRemoteBase && (
+                  <>
+                    <Checkbox
+                      checked={fetchBase}
+                      onChange={setFetchBase}
+                      label={t('fetchBaseLabel')}
+                      disabled={creating}
+                    />
+                    <p className={css.carryHint}>{t('fetchBaseHint')}</p>
+                  </>
+                )}
               </div>
             </>
           )}
@@ -711,6 +870,17 @@ function CreateWorktreeModal({
                 disabled={creating || isEmptyRepo}
               />
               <p className={css.carryHint}>{t('carryChangesHint')}</p>
+              {cutoutHasRemoteBase && (
+                <>
+                  <Checkbox
+                    checked={fetchBase}
+                    onChange={setFetchBase}
+                    label={t('fetchBaseLabel')}
+                    disabled={creating}
+                  />
+                  <p className={css.carryHint}>{t('fetchBaseHint')}</p>
+                </>
+              )}
             </div>
             {cutoutDraftHint !== undefined && (
               <div className={css.error} role="status">{cutoutDraftHint}</div>
@@ -731,6 +901,7 @@ export function WorktreeActionHost({
   adoptWorktree,
   isSwitchSessionDirectory,
   armDeferredWorktree,
+  captureBlankSessionDraft,
   currentSessionPath,
   hasStandaloneWorkspace,
   trackCurrentSessionPr,
@@ -805,6 +976,7 @@ export function WorktreeActionHost({
       adoptWorktree={adoptWorktree}
       isSwitchSessionDirectory={isSwitchSessionDirectory}
       armDeferredWorktree={armDeferredWorktree}
+      captureBlankSessionDraft={captureBlankSessionDraft}
       pruneWorktrees={pruneWorktrees}
       onCreated={onWorktreeCreated}
       onClose={closeWorktreeAction}

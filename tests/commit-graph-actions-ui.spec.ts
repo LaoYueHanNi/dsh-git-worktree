@@ -407,4 +407,73 @@ describe('CommitGraph Wave 3 UI (Ref badges, All branches toggle, commit context
     ;(submitBtn.props.onClick as () => void)()
     expect(onConfirm).toHaveBeenCalledWith('v2.0.0', 'Release 2.0')
   })
+
+  it('shows Open commit in browser in context menu for supported remotes and hides it when absent or unsafe', async () => {
+    const openSpy = vi.fn()
+    vi.stubGlobal('window', {
+      innerWidth: 1280,
+      innerHeight: 800,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      open: openSpy,
+    })
+
+    // 1. Supported GitLab remote -> opens <webBase>/-/commit/<oid> with noopener,noreferrer
+    vi.mocked(fetchHistory).mockResolvedValue({
+      ok: true,
+      tip: headOid,
+      commits,
+      next: null,
+      commitWebTarget: { provider: 'gitlab', webBase: 'https://gitlab.example.com/group/sub/app' },
+    })
+    const escapeRef = { current: null }
+    const render = () => hooks.flush(() => CommitGraph({
+      repoPath: '/repo',
+      branchRef: 'refs/heads/main',
+      branch: 'main',
+      onClose: vi.fn(),
+      escapeRef,
+      t: tZh,
+    }))
+    let tree = await render()
+    const headRow = findAll(tree, el => el.type === 'button' && el.props['data-oid'] === headOid)[0]!
+    ;(headRow.props.onContextMenu as (e: unknown) => void)({ preventDefault: vi.fn(), stopPropagation: vi.fn(), clientX: 200, clientY: 200 })
+    tree = await render()
+    const openItem = findAll(tree, el => el.type === 'button' && el.props.role === 'menuitem' && textOf(el) === zh.graphOpenCommitInBrowser)[0]
+    expect(openItem).toBeDefined()
+    ;(openItem!.props.onClick as () => void)()
+    expect(openSpy).toHaveBeenCalledWith(
+      `https://gitlab.example.com/group/sub/app/-/commit/${headOid}`,
+      '_blank',
+      'noopener,noreferrer',
+    )
+
+    // 2. No supported remote -> menu item is hidden
+    hooks.reset()
+    vi.mocked(fetchHistory).mockResolvedValue({ ok: true, tip: headOid, commits, next: null })
+    tree = await render()
+    const rowNoRemote = findAll(tree, el => el.type === 'button' && el.props['data-oid'] === headOid)[0]!
+    ;(rowNoRemote.props.onContextMenu as (e: unknown) => void)({ preventDefault: vi.fn(), stopPropagation: vi.fn(), clientX: 200, clientY: 200 })
+    tree = await render()
+    expect(
+      findAll(tree, el => el.type === 'button' && el.props.role === 'menuitem' && textOf(el) === zh.graphOpenCommitInBrowser),
+    ).toHaveLength(0)
+
+    // 3. Unsafe non-http(s) webBase -> blocked & hidden
+    hooks.reset()
+    vi.mocked(fetchHistory).mockResolvedValue({
+      ok: true,
+      tip: headOid,
+      commits,
+      next: null,
+      commitWebTarget: { provider: 'github', webBase: 'javascript:alert(1)' },
+    })
+    tree = await render()
+    const rowUnsafe = findAll(tree, el => el.type === 'button' && el.props['data-oid'] === headOid)[0]!
+    ;(rowUnsafe.props.onContextMenu as (e: unknown) => void)({ preventDefault: vi.fn(), stopPropagation: vi.fn(), clientX: 200, clientY: 200 })
+    tree = await render()
+    expect(
+      findAll(tree, el => el.type === 'button' && el.props.role === 'menuitem' && textOf(el) === zh.graphOpenCommitInBrowser),
+    ).toHaveLength(0)
+  })
 })

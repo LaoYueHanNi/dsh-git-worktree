@@ -10,6 +10,7 @@ import {
   writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import { buildCommitWebUrl } from '../commit-web-url.ts'
 import type { CommitDetail, CommitHistory, CommitRefBadge, HistoryCommit } from '../wire.ts'
 import { authorEpoch, cachedAuthors, forgetAuthors, rememberAuthors } from './author-cache.ts'
 import { fetchAuthors, fetchCommit, fetchHistory } from './api.ts'
@@ -70,6 +71,20 @@ function ResetGlyph({ size = 14 }: { size?: number }) {
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path
         d="M3.5 4.5 V8 H7 M4.1 7.6 A4.8 4.8 0 1 1 5.2 11.7"
+        stroke="currentColor"
+        strokeWidth={1.3}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function ExternalLinkGlyph({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M9.5 3 H13 V6.5 M13 3 L7.2 8.8 M11.5 9.2 V12 A1 1 0 0 1 10.5 13 H4 A1 1 0 0 1 3 12 V5.5 A1 1 0 0 1 4 4.5 H6.8"
         stroke="currentColor"
         strokeWidth={1.3}
         strokeLinecap="round"
@@ -452,8 +467,15 @@ export function CommitGraph({
     }, controller.signal)
     if (controller.signal.aborted) return
     setLoading(false)
-    if (result.ok) setHistory({ ...result, commits: [...history.commits, ...result.commits] })
-    else setError(result.error)
+    if (result.ok) {
+      setHistory({
+        ...result,
+        commits: [...history.commits, ...result.commits],
+        ...(result.commitWebTarget === undefined && history.commitWebTarget !== undefined
+          ? { commitWebTarget: history.commitWebTarget }
+          : {}),
+      })
+    } else setError(result.error)
     // Leave pagingOffset set. Clearing it here would let the still-attached
     // scroll handler request this same offset again before the next paint.
   }
@@ -592,6 +614,9 @@ export function CommitGraph({
       const target = commitCtx.commit
       const isHead = target.refs?.some(ref => ref.kind === 'head') === true
       const firstParent = target.parents[0]
+      const commitWebUrl = history?.commitWebTarget !== undefined
+        ? buildCommitWebUrl(history.commitWebTarget, target.oid)
+        : null
       type CommitCtxItem = { id: string; label: string; title?: string; icon: React.ReactNode; run: () => void }
       const copyGroup: CommitCtxItem[] = [
         {
@@ -612,6 +637,20 @@ export function CommitGraph({
           },
         },
       ]
+      if (commitWebUrl !== null) {
+        copyGroup.push({
+          id: 'open-in-browser',
+          label: t('graphOpenCommitInBrowser'),
+          title: commitWebUrl,
+          icon: <ExternalLinkGlyph size={14} />,
+          run: () => {
+            setCommitCtx(null)
+            if (typeof window !== 'undefined') {
+              window.open(commitWebUrl, '_blank', 'noopener,noreferrer')
+            }
+          },
+        })
+      }
       const deriveGroup: CommitCtxItem[] = []
       if (onCreateBranchFromCommit !== undefined) {
         deriveGroup.push({
