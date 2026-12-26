@@ -91,6 +91,7 @@ describe('registerNativeContextMenus', () => {
       kind: 'checkout-pr',
       repoPath: '/code/app',
       repoName: 'app',
+      workspaceId: 'ws-1',
     })
 
     await mainActions[0]?.run?.()
@@ -98,6 +99,7 @@ describe('registerNativeContextMenus', () => {
       kind: 'create',
       repoPath: '/code/app',
       repoName: 'app',
+      workspaceId: 'ws-1',
     })
 
     // Linked worktree workspace: only exposes danger remove (no create/manage).

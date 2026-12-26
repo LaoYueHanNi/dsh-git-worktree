@@ -72,6 +72,12 @@ export interface WorktreeRemoveTarget {
   readonly force: boolean
   /** The workspace registration to drop after the folder is really gone. */
   readonly workspaceId?: string
+  /**
+   * Optional list of standalone workspace registrations pointing at this
+   * worktree directory (DSH 0.4.0+ permits multiple Workspaces on one path).
+   * When present and non-empty, supersedes single `workspaceId`.
+   */
+  readonly workspaceIds?: readonly string[]
   /** Sessions to archive between the two halves (everything visible: not
    * archived, not blank, not a subagent row — blank rows hold nothing worth
    * archiving and an Ungrouped blank stays hidden anyway, while subagent
@@ -92,14 +98,19 @@ export interface WorktreeRemoveTarget {
  */
 export async function cleanupWorktreeAfterRemoval(
   deps: Pick<WorktreeRemoveDeps, 'archiveSession' | 'deleteWorkspace'>,
-  target: Pick<WorktreeRemoveTarget, 'workspaceId' | 'archiveSessionIds'>,
+  target: Pick<WorktreeRemoveTarget, 'workspaceId' | 'workspaceIds' | 'archiveSessionIds'>,
 ): Promise<void> {
   for (const sessionId of target.archiveSessionIds ?? []) {
     await deps.archiveSession(sessionId).catch((reason: unknown) => {
       console.warn('session archive rejected during worktree removal:', reason)
     })
   }
-  if (target.workspaceId !== undefined) await deps.deleteWorkspace(target.workspaceId)
+  const idsToDelete = target.workspaceIds !== undefined && target.workspaceIds.length > 0
+    ? [...new Set(target.workspaceIds)]
+    : (target.workspaceId === undefined ? [] : [target.workspaceId])
+  for (const workspaceId of idsToDelete) {
+    await deps.deleteWorkspace(workspaceId)
+  }
 }
 
 /**

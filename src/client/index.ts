@@ -60,7 +60,7 @@ import { en, zh, type GitWorktreeKey } from './locales.ts'
 import { WorktreeToastHost } from './ToastHost.tsx'
 import { emitToast } from './toast-bus.ts'
 import { sendReferenceToChat } from './composer-insert.ts'
-import { collectWorktreeOwnership, findReusableBlankSessionInWorktree, hasForgeManagedWorktree, resolveEffectiveSessionPath, selectSessionDirectory, type SessionListSnapshotLike, type SessionsDirectorySourceLike } from './session-directory.ts'
+import { collectWorkspaceDirectoryPaths, collectWorktreeOwnership, findReusableBlankSessionInWorktree, hasForgeManagedWorktree, resolveEffectiveSessionPath, selectSessionDirectory, type EnvironmentViewLike, type SessionListSnapshotLike, type SessionsDirectorySourceLike } from './session-directory.ts'
 import { createWorkspaceGitCache, type SnapshotObservable } from './workspace-git-cache.ts'
 import { pathKey, planPrune, runAutoPrune } from './worktree-prune.ts'
 import { cleanupWorktreeAfterRemoval, removeWorktreeFully } from './worktree-remove-flow.ts'
@@ -113,12 +113,22 @@ const resolveForgePanelCancelWorktree = (remote: unknown): ForgePanelCancelWorkt
   return typeof cancel === 'function' ? (cancel as ForgePanelCancelWorktreeFn).bind(forgePanel) : undefined
 }
 
+const resolveWorktreeUiCancelWorktree = (remote: unknown): ForgePanelCancelWorktreeFn | undefined => {
+  if (typeof remote !== 'object' || remote === null) return undefined
+  const worktreeUi = (remote as { worktreeUi?: unknown }).worktreeUi
+  if (typeof worktreeUi !== 'object' || worktreeUi === null) return undefined
+  const cancel = (worktreeUi as { cancelWorktree?: unknown }).cancelWorktree
+  return typeof cancel === 'function' ? (cancel as ForgePanelCancelWorktreeFn).bind(worktreeUi) : undefined
+}
+
 /**
- * Null renderer used to shadow official `forge-panel.worktree` at higher
- * precedence (priority -10). While mounted on a blank session, it also cancels
- * any leftover official `forgeWorktree` request that may have been persisted on
- * that reused blank session before this plugin hid the toggle, preventing
- * silent nested `.agents/worktrees/...` creation on the first user turn.
+ * Null renderer used to shadow official worktree hero toggles
+ * (`forge-panel.worktree` on DSH 0.2.x/0.3.x and `worktree-ui.option` on
+ * DSH 0.4.0+) at higher precedence (priority -10). While mounted on a blank
+ * session, it also cancels any leftover official worktree request that may
+ * have been persisted on that reused blank session before this plugin hid the
+ * toggle, preventing silent nested `.agents/worktrees/...` creation on the
+ * first user turn.
  */
 function HiddenOfficialWorktreeEntry(props?: {
   readonly sessionId?: SessionId
@@ -132,8 +142,8 @@ function HiddenOfficialWorktreeEntry(props?: {
   return null
 }
 
-/** Official forge-panel worktree toggle slot entry id. */
-const OFFICIAL_WORKTREE_SLOT_ID = 'forge-panel.worktree'
+/** Official worktree toggle slot entry ids across DSH 0.2.x/0.3.x and 0.4.0+. */
+const OFFICIAL_WORKTREE_SLOT_IDS = ['forge-panel.worktree', 'worktree-ui.option'] as const
 
 /** Dictionary namespace owned by this plugin. */
 const NS = 'git-worktree'
@@ -259,9 +269,12 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     return true
   }
 
-  // Optional bridge to official `remote.forgePanel` (`cancelWorktree` & `track`),
-  // using strict Cordis `ctx.inject` so hosts without `forge-bundle` stay unaffected.
+  // Optional bridges to official worktree/forge remotes:
+  // - `remote.forgePanel` (`cancelWorktree` on 0.2.x/0.3.x, `track` on 0.2.x~0.4.0+)
+  // - `remote:worktreeUi` (`cancelWorktree` on 0.4.0+ after client-ui-worktree split)
+  // Using strict Cordis `ctx.inject` so hosts without `forge-bundle` stay unaffected.
   let forgePanelCancelWorktree: ForgePanelCancelWorktreeFn | undefined
+  let worktreeUiCancelWorktree: ForgePanelCancelWorktreeFn | undefined
   let forgePanelTrack: ForgePanelTrackFn | undefined
   if (typeof ctx.inject === 'function') {
     const injectOptional = ctx.inject.bind(ctx) as (
@@ -279,13 +292,28 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
         if (track !== undefined && forgePanelTrack === track) forgePanelTrack = undefined
       }, 'git-worktree: optional forgePanel bridge')
     })
+    injectOptional(['remote:worktreeUi'], (worktreeCtx) => {
+      const cancel = resolveWorktreeUiCancelWorktree(worktreeCtx.remote)
+      if (cancel === undefined) return
+      worktreeUiCancelWorktree = cancel
+      worktreeCtx.effect(() => () => {
+        if (worktreeUiCancelWorktree === cancel) worktreeUiCancelWorktree = undefined
+      }, 'git-worktree: optional worktreeUi bridge')
+    })
   }
   const cancelOfficialWorktree = (sessionId: SessionId): void => {
-    const cancel = forgePanelCancelWorktree
-    if (cancel === undefined) return
-    void cancel(sessionId).catch(() => {
-      // Idempotent best-effort cleanup: already started or no open request is harmless.
-    })
+    const cancelWorktreeUi = worktreeUiCancelWorktree
+    if (cancelWorktreeUi !== undefined) {
+      void cancelWorktreeUi(sessionId).catch(() => {
+        // Idempotent best-effort cleanup: already started or no open request is harmless.
+      })
+    }
+    const cancelForgePanel = forgePanelCancelWorktree
+    if (cancelForgePanel !== undefined) {
+      void cancelForgePanel(sessionId).catch(() => {
+        // Idempotent best-effort cleanup: already started or no open request is harmless.
+      })
+    }
   }
   const clearPendingWorktreeRequests = async (sessionId: string): Promise<void> => {
     cancelOfficialWorktree(sessionId as SessionId)
@@ -295,9 +323,34 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     notifyDeferredWorktreeState(sessionId, null)
   }
 
+  const environmentsCandidate = (ctx.workspaces as { readonly environments?: unknown }).environments
+  const environmentsSource = isObservable(environmentsCandidate)
+    ? environmentsCandidate as SnapshotObservable<readonly EnvironmentViewLike[]>
+    : undefined
+
+  const allWorkspacePaths = (): string[] => collectWorkspaceDirectoryPaths(
+    ctx.workspaces.list.getSnapshot().items,
+    environmentsSource?.getSnapshot(),
+  )
+
+  const findMatchingWorkspace = <T extends { readonly workspaceId: WorkspaceId; readonly path: string }>(
+    items: readonly T[],
+    targetPath: string,
+    preferredWorkspaceId?: string,
+  ): T | undefined => {
+    const targetKey = pathKey(targetPath)
+    if (preferredWorkspaceId !== undefined && preferredWorkspaceId.length > 0) {
+      const preferred = items.find(
+        item => (item.workspaceId as string) === preferredWorkspaceId && pathKey(item.path) === targetKey,
+      )
+      if (preferred !== undefined) return preferred
+    }
+    return items.find(item => pathKey(item.path) === targetKey)
+  }
+
   /**
    * Dual-mode worktree ownership facts read from live snapshots:
-   * - `workspaceId` is present ONLY for a standalone workspace on `path`
+   * - `workspaceId` / `workspaceIds` are present ONLY for standalone workspaces on `path`
    *   (never a parent repository workspace in shared-directory mode);
    * - `running`, `archiveIds`, and `activity` include every session whose
    *   effective `workingDirectory` sits inside `path`.
@@ -363,7 +416,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     // the main repository checkout itself), always open it directly instead of
     // splitting sessions for the same worktree across two sidebar locations or
     // redundantly calling `session-cwd` when hopping back to the main repo.
-    const existingWorkspace = workspacesSnapshot.items.find(item => pathKey(item.path) === targetKey)
+    const existingWorkspace = findMatchingWorkspace(workspacesSnapshot.items, path, options?.preferredWorkspaceId)
     if (existingWorkspace !== undefined) {
       await openWorkspace(existingWorkspace.workspaceId)
       return
@@ -400,8 +453,10 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
 
       if (typeof sessionsApi.create === 'function' && typeof uiWs.openSession === 'function') {
         if (repoRoot !== undefined) {
-          const existingParent = workspacesSnapshot.items.find(
-            item => pathKey(item.path) === pathKey(repoRoot),
+          const existingParent = findMatchingWorkspace(
+            workspacesSnapshot.items,
+            repoRoot,
+            options?.preferredWorkspaceId,
           )
           if (existingParent !== undefined) {
             const reusableBlank = findReusableBlankSessionInWorktree(
@@ -478,8 +533,10 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       throw new Error('Could not resolve repository root for deferred worktree creation')
     }
     const workspacesSnapshot = ctx.workspaces.list.getSnapshot()
-    const existingParent = workspacesSnapshot.items.find(
-      item => pathKey(item.path) === pathKey(repoRoot),
+    const existingParent = findMatchingWorkspace(
+      workspacesSnapshot.items,
+      repoRoot,
+      options?.preferredWorkspaceId,
     )
 
     // If the user is already viewing an unarchived, unarmed blank session on
@@ -649,6 +706,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
           path,
           force,
           ...facts.workspaceId === undefined ? {} : { workspaceId: facts.workspaceId },
+          ...facts.workspaceIds.length > 0 ? { workspaceIds: facts.workspaceIds } : {},
           archiveSessionIds: facts.archiveIds,
         },
       )
@@ -662,6 +720,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
         },
         {
           ...facts.workspaceId === undefined ? {} : { workspaceId: facts.workspaceId },
+          ...facts.workspaceIds.length > 0 ? { workspaceIds: facts.workspaceIds } : {},
           archiveSessionIds: facts.archiveIds,
         },
       )
@@ -691,7 +750,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
         ? (keepWorktreesRef.get() ?? 30)
         : (section?.status === 'ready' ? (section.value?.keepWorktrees ?? 30) : 30)
       const workspaces = ctx.workspaces.list.getSnapshot()
-      const scan = await requestWorktreesAll(workspaces.items.map(workspace => workspace.path))
+      const scan = await requestWorktreesAll(allWorkspacePaths())
       if (!scan.ok) return undefined
       const sessions = ctx.sessions.list.getSnapshot() as SessionListSnapshotLike
       const workspaceRows = workspaces.items.map(workspace => ({
@@ -701,7 +760,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       }))
       const archivedIds = workspaces.archivedSessionIds as readonly string[]
       const activity: Record<string, number> = {}
-      const workspaceIdByPath = new Map<string, string>()
+      const workspaceIdsByPath = new Map<string, readonly string[]>()
       const archiveIdsByPath = new Map<string, string[]>()
       const exclude = new Set<string>([pathKey(createdPath)])
 
@@ -714,7 +773,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
         const key = pathKey(worktreePath)
         const owned = collectWorktreeOwnership(worktreePath, workspaceRows, sessions, archivedIds)
         if (owned.running) exclude.add(key)
-        if (owned.workspaceId !== undefined) workspaceIdByPath.set(key, owned.workspaceId)
+        if (owned.workspaceIds.length > 0) workspaceIdsByPath.set(key, owned.workspaceIds)
         activity[key] = owned.activity
         archiveIdsByPath.set(key, owned.archiveIds)
       }
@@ -736,11 +795,13 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       })
       const targets = plan.map((path) => {
         const key = pathKey(path)
-        const workspaceId = workspaceIdByPath.get(key)
+        const workspaceIds = workspaceIdsByPath.get(key)
+        const workspaceId = workspaceIds?.[0]
         return {
           path,
           force: false,
           ...(workspaceId === undefined ? {} : { workspaceId }),
+          ...(workspaceIds === undefined ? {} : { workspaceIds }),
           archiveSessionIds: archiveIdsByPath.get(key) ?? [],
         }
       })
@@ -820,7 +881,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
     name: 'conversation.input.dock',
     id: 'git-worktree-deferred',
-    order: 5,
+    order: 6,
     locale: NS,
     inject: () => ({
       shouldProbeDeferred: (sessionId: string) => sessionId.trim().length > 0,
@@ -828,7 +889,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     }),
   }, DeferredWorktreeDock))
 
-  // Shadow official top-right `forge-panel.worktree` in blank sessions when
+  // Shadow official top-right worktree toggles (`forge-panel.worktree` on
+  // 0.2.x/0.3.x and `worktree-ui.option` on 0.4.0+) in blank sessions when
   // `hideOfficialWorktreeEntry` is enabled (default true); dynamically releases
   // the override when the user turns the switch off in plugin settings.
   let pluginDisposed = false
@@ -837,12 +899,17 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     if (pluginDisposed) return
     const shouldHide = readHideOfficialEntry()
     if (shouldHide && officialEntryDisposer === undefined) {
-      officialEntryDisposer = ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
-        name: 'conversation.hero.options',
-        id: OFFICIAL_WORKTREE_SLOT_ID,
-        priority: -10,
-        inject: () => ({ cancelOfficialWorktree }),
-      }, HiddenOfficialWorktreeEntry))
+      const disposers = OFFICIAL_WORKTREE_SLOT_IDS.map(slotId =>
+        ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
+          name: 'conversation.hero.options',
+          id: slotId,
+          priority: -10,
+          inject: () => ({ cancelOfficialWorktree }),
+        }, HiddenOfficialWorktreeEntry)),
+      )
+      officialEntryDisposer = () => {
+        for (const dispose of disposers) dispose()
+      }
     } else if (!shouldHide && officialEntryDisposer !== undefined) {
       officialEntryDisposer()
       officialEntryDisposer = undefined
@@ -870,8 +937,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     const sessions = ctx.sessions.list.getSnapshot() as SessionListSnapshotLike
     const archived = new Set(workspaces.archivedSessionIds as readonly string[])
     const seen = new Map<string, string>()
-    for (const workspace of workspaces.items) {
-      if (workspace.path.length > 0) seen.set(pathKey(workspace.path), workspace.path)
+    for (const dirPath of allWorkspacePaths()) {
+      if (dirPath.length > 0) seen.set(pathKey(dirPath), dirPath)
     }
     for (const sessionId of Object.keys(sessions.byId)) {
       if (archived.has(sessionId)) continue
@@ -897,12 +964,14 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   const unsubscribeWorkspaces = isObservable(ctx.workspaces.list)
     ? ctx.workspaces.list.subscribe(syncWorkspaceGitFacts)
     : undefined
+  const unsubscribeEnvironments = environmentsSource?.subscribe(syncWorkspaceGitFacts)
   const unsubscribeSessions = isObservable(ctx.sessions.list)
     ? ctx.sessions.list.subscribe(syncWorkspaceGitFacts)
     : undefined
   ctx.effect(() => () => {
     pluginDisposed = true
     unsubscribeWorkspaces?.()
+    unsubscribeEnvironments?.()
     unsubscribeSessions?.()
     gitCache.dispose()
   }, 'git-worktree: workspace git cache lifecycle')
@@ -917,7 +986,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   // itself stays ctx-free (same discipline as the sidebar's injected face).
   const managerFace = (): WorktreeManagerFace => ({
     listWorktrees: async () => {
-      const result = await requestWorktreesAll(ctx.workspaces.list.getSnapshot().items.map(workspace => workspace.path))
+      const result = await requestWorktreesAll(allWorkspacePaths())
       if (!result.ok) throw new Error(result.error)
       return {
         worktrees: result.worktrees,

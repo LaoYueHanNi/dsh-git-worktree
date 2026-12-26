@@ -73,7 +73,7 @@ export interface ForgeReadinessLike {
   readonly signIn?: { readonly command: string } | null
 }
 
-/** Minimal duck-typed contract matching `@deepseek-ai/dsh-experimental-forge` `ForgeService`. */
+/** Minimal duck-typed contract matching `@deepseek-ai/dsh-experimental-forge` `ForgeService` (0.3.x flat and 0.4.0 composed). */
 export interface ForgeServiceLike {
   repositoryFromRemote(url: string): ForgeRepositoryLike | undefined
   changeRequestFromUrl(url: string): ChangeRequestRefLike | undefined
@@ -100,6 +100,113 @@ export interface ForgeServiceLike {
     ref: ChangeRequestRefLike,
     signal: AbortSignal,
   ): Promise<ChangeRequestSnapshotLike | { readonly code: string; readonly message: string }>
+}
+
+/** Minimal DSH 0.4.0+ `forge:status` sub-service face. */
+export interface ForgeStatusSubserviceLike {
+  latest?(ref: ChangeRequestRefLike): { readonly snapshot?: ChangeRequestSnapshotLike } | undefined
+  fetchChecks?(
+    ref: ChangeRequestRefLike,
+    signal: AbortSignal,
+  ): Promise<ChangeRequestSnapshotLike | { readonly code: string; readonly message: string }>
+}
+
+/** Minimal DSH 0.4.0+ `forge:viewer` sub-service face. */
+export interface ForgeViewerSubserviceLike {
+  sources?(): readonly {
+    readonly forge: string
+    readonly hosts: readonly string[]
+    readonly filters: ReadonlySet<string>
+    readonly maxItems: number
+  }[]
+  list?(
+    forge: string,
+    query: {
+      readonly host: string
+      readonly filter: 'review-requested' | 'authored' | 'involved'
+      readonly repository: { readonly owner: string; readonly name: string } | null
+      readonly limit: number
+    },
+    signal: AbortSignal,
+  ): Promise<ForgeViewerListLike | { readonly code: string; readonly message: string }>
+}
+
+/** Runtime guard for optional `forge:status` sub-service (DSH 0.4.0+). */
+export function isForgeStatusSubserviceLike(value: unknown): value is ForgeStatusSubserviceLike {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  return typeof record.latest === 'function' || typeof record.fetchChecks === 'function'
+}
+
+/** Runtime guard for optional `forge:viewer` sub-service (DSH 0.4.0+). */
+export function isForgeViewerSubserviceLike(value: unknown): value is ForgeViewerSubserviceLike {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  return typeof record.sources === 'function' || typeof record.list === 'function'
+}
+
+/**
+ * Compose a unified {@link ForgeServiceLike} view across DSH 0.3.x (flat
+ * methods on `ctx.forge`) and DSH 0.4.0+ (split `forge:status` / `forge:viewer`
+ * sub-services). Never reads un-injected sub-service properties off `base`.
+ */
+export function composeForgeService(
+  base: ForgeServiceLike | undefined,
+  subservices?: {
+    readonly status?: ForgeStatusSubserviceLike | undefined
+    readonly viewer?: ForgeViewerSubserviceLike | undefined
+  },
+): ForgeServiceLike | undefined {
+  if (base === undefined) return undefined
+  const status = subservices?.status
+  const viewer = subservices?.viewer
+  const hasViewerSources = typeof viewer?.sources === 'function' || typeof base.viewerSources === 'function'
+  const hasListForViewer = typeof viewer?.list === 'function' || typeof base.listForViewer === 'function'
+  const hasLatest = typeof status?.latest === 'function' || typeof base.latest === 'function'
+  const hasFetchChecks = typeof status?.fetchChecks === 'function' || typeof base.fetchChecks === 'function'
+  if (status === undefined && viewer === undefined) return base
+  return {
+    repositoryFromRemote: (url) => base.repositoryFromRemote(url),
+    changeRequestFromUrl: (url) => base.changeRequestFromUrl(url),
+    changeRequestUrl: (ref) => base.changeRequestUrl(ref),
+    readiness: (repository, signal) => base.readiness(repository, signal),
+    ...(hasViewerSources
+      ? {
+          viewerSources: () => (
+            typeof viewer?.sources === 'function'
+              ? viewer.sources()
+              : base.viewerSources!()
+          ),
+        }
+      : {}),
+    ...(hasListForViewer
+      ? {
+          listForViewer: (forge, query, signal) => (
+            typeof viewer?.list === 'function'
+              ? viewer.list(forge, query, signal)
+              : base.listForViewer!(forge, query, signal)
+          ),
+        }
+      : {}),
+    ...(hasLatest
+      ? {
+          latest: (ref) => (
+            typeof status?.latest === 'function'
+              ? status.latest(ref)
+              : base.latest!(ref)
+          ),
+        }
+      : {}),
+    ...(hasFetchChecks
+      ? {
+          fetchChecks: (ref, signal) => (
+            typeof status?.fetchChecks === 'function'
+              ? status.fetchChecks(ref, signal)
+              : base.fetchChecks!(ref, signal)
+          ),
+        }
+      : {}),
+  }
 }
 
 /** Timeout for opportunistic `ctx.forge` single-PR metadata lookup during `/pr-resolve`. */

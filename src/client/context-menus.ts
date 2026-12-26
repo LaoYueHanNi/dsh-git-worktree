@@ -56,8 +56,8 @@ export const CONTEXT_MENU_ICON_KEYS = {
 
 /** Order constants positioned cleanly against DSH built-in menu entries. */
 export const CONTEXT_MENU_ORDER = {
-  /** After `workspace.rename` (100) and `open-in-app.workspace` (200), before `workspace.delete` (300). */
-  workspace: 250,
+  /** After `workspace.rename`/`workspace.edit` (100), `open-in-app.workspace` (200), and `workspace.archiveAllSessions` (250 on DSH 0.4.0+), before `workspace.delete` (300). */
+  workspace: 260,
   /** After `session.id` (450) and `open-in-app.openWith` (500), before `session.archive` (600, afterContent). */
   session: 520,
   /** After `session-log-download.export` (100) and `open-in-app.openWith` (500), before `feedback` (600). */
@@ -109,7 +109,7 @@ export function registerNativeContextMenus(deps: NativeContextMenusDeps): () => 
       target: 'workspace',
       order: CONTEXT_MENU_ORDER.workspace,
       observe: () => observers,
-      resolve: ({ path }) => {
+      resolve: ({ workspaceId, path }) => {
         const facts = gitCache.get(path)
         if (facts === undefined) {
           void gitCache.syncPaths([path])
@@ -132,13 +132,13 @@ export function registerNativeContextMenus(deps: NativeContextMenusDeps): () => 
             label: t('contextMenu.newWorktree'),
             icon: { key: CONTEXT_MENU_ICON_KEYS.create },
             separatorBefore: true,
-            run: () => { openCreateWorktree(path, facts.repoName) },
+            run: () => { openCreateWorktree(path, facts.repoName, workspaceId) },
           },
           {
             id: 'checkout-pr',
             label: t('contextMenu.checkoutPr'),
             icon: { key: CONTEXT_MENU_ICON_KEYS.checkoutPr },
-            run: () => { openCheckoutPr(path, facts.repoName) },
+            run: () => { openCheckoutPr(path, facts.repoName, { workspaceId }) },
           },
           {
             id: 'manage',

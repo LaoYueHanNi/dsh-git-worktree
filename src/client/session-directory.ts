@@ -48,6 +48,45 @@ export interface WorkspaceRowLike {
   readonly sessionIds: readonly string[]
 }
 
+/** Minimal DSH 0.4.0+ Environment resource slice. */
+export interface EnvironmentResourceLike {
+  readonly kind?: string | undefined
+  readonly path?: string | undefined
+}
+
+/** Minimal DSH 0.4.0+ Environment view slice (`ctx.workspaces.environments`). */
+export interface EnvironmentViewLike {
+  readonly environmentId: string
+  readonly resources?: readonly EnvironmentResourceLike[] | undefined
+}
+
+/**
+ * Collect all unique local directory paths across Workspace primary paths and
+ * (on DSH 0.4.0+ hosts) every multi-folder Environment directory resource.
+ */
+export function collectWorkspaceDirectoryPaths(
+  workspaces: readonly Pick<WorkspaceRowLike, 'path'>[],
+  environments?: readonly EnvironmentViewLike[],
+): string[] {
+  const seen = new Map<string, string>()
+  const add = (raw: string | undefined): void => {
+    if (typeof raw !== 'string' || raw.length === 0) return
+    const key = canonicalPathKey(raw)
+    if (key.length > 0 && !seen.has(key)) seen.set(key, raw)
+  }
+  for (const workspace of workspaces) add(workspace.path)
+  if (environments !== undefined) {
+    for (const env of environments) {
+      for (const resource of env.resources ?? []) {
+        if (resource.kind === undefined || resource.kind === 'dir') {
+          add(resource.path)
+        }
+      }
+    }
+  }
+  return [...seen.values()]
+}
+
 function readProjectedString(values: Readonly<Record<string, unknown>> | undefined, key: string): string | undefined {
   if (values === undefined) return undefined
   const value = values[key]
@@ -73,17 +112,26 @@ export function selectSessionDirectory(
 }
 
 /**
- * Whether `sessionId` is currently managed by official `forgeWorktree`
- * projection (checks both `projectionsBySession` and `byId.projectionValues`).
+ * Whether `sessionId` is currently managed by official worktree projections:
+ * - DSH 0.2.x / 0.3.x: `forgeWorktree` (from `client-ui-forge`)
+ * - DSH 0.4.0+: `sessionWorktree` (from `experimental-worktree` / `client-ui-worktree`)
+ * Checks both `projectionsBySession` and `byId.projectionValues`.
  */
 export function hasForgeManagedWorktree(
   state: SessionListSnapshotLike,
   sessionId: string,
 ): boolean {
-  const fromProjections = state.projectionsBySession?.[sessionId]?.values?.forgeWorktree
-  if (fromProjections !== undefined && fromProjections !== null) return true
-  const fromSummary = state.byId[sessionId]?.projectionValues?.forgeWorktree
-  return fromSummary !== undefined && fromSummary !== null
+  const projValues = state.projectionsBySession?.[sessionId]?.values
+  if (projValues !== undefined) {
+    if (projValues.forgeWorktree !== undefined && projValues.forgeWorktree !== null) return true
+    if (projValues.sessionWorktree !== undefined && projValues.sessionWorktree !== null) return true
+  }
+  const summaryValues = state.byId[sessionId]?.projectionValues
+  if (summaryValues !== undefined) {
+    if (summaryValues.forgeWorktree !== undefined && summaryValues.forgeWorktree !== null) return true
+    if (summaryValues.sessionWorktree !== undefined && summaryValues.sessionWorktree !== null) return true
+  }
+  return false
 }
 
 /**
@@ -191,6 +239,11 @@ export interface WorktreeOwnershipFacts {
    * never deleted during worktree removal or auto-prune.
    */
   readonly workspaceId: string | undefined
+  /**
+   * All standalone Workspace ids whose primary directory matches `worktreePath`
+   * (DSH 0.4.0+ allows multiple Workspaces to share the same primary folder).
+   */
+  readonly workspaceIds: readonly string[]
   /** Non-blank, non-subagent, unarchived sessions working in this worktree. */
   readonly archiveIds: string[]
   /** Freshest qualifying session updatedAt timestamp (0 when none). */
@@ -210,7 +263,8 @@ export function collectWorktreeOwnership(
   archivedSessionIds: readonly string[],
 ): WorktreeOwnershipFacts {
   const targetKey = canonicalPathKey(worktreePath)
-  const standaloneWorkspace = workspaces.find(item => canonicalPathKey(item.path) === targetKey)
+  const standaloneWorkspaces = workspaces.filter(item => canonicalPathKey(item.path) === targetKey)
+  const standaloneWorkspace = standaloneWorkspaces[0]
   const archived = new Set(archivedSessionIds)
   const memberIds = new Set<string>()
 
@@ -224,8 +278,8 @@ export function collectWorktreeOwnership(
 
   // 2. Fallback for standalone workspace rows whose session summaries omit `cwd`
   //    (for example minimal test fixtures or cold summaries before metadata loads).
-  if (standaloneWorkspace !== undefined) {
-    for (const sessionId of standaloneWorkspace.sessionIds) {
+  for (const ws of standaloneWorkspaces) {
+    for (const sessionId of ws.sessionIds) {
       const effectiveDir = selectSessionDirectory(sessionsState, sessionId)
       if (effectiveDir === undefined || isPathWithinWorktree(effectiveDir, worktreePath)) {
         memberIds.add(sessionId)
@@ -265,6 +319,7 @@ export function collectWorktreeOwnership(
   return {
     running,
     workspaceId: standaloneWorkspace?.workspaceId,
+    workspaceIds: standaloneWorkspaces.map(item => item.workspaceId),
     archiveIds,
     activity: freshestUpdatedAt(activitySummaries),
     mode,

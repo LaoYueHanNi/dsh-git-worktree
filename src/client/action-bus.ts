@@ -17,11 +17,12 @@ export interface CheckoutPrLaunchOptions {
   readonly initialInput?: string | undefined
   readonly reuseBlankSessionId?: string | undefined
   readonly initialIfExists?: 'reuse' | 'update' | undefined
+  readonly workspaceId?: string | undefined
 }
 
 export type WorktreeOverlayAction =
   | { readonly kind: 'manage'; readonly repoFilter?: RepoFilterTarget }
-  | { readonly kind: 'create'; readonly repoPath: string; readonly repoName: string }
+  | { readonly kind: 'create'; readonly repoPath: string; readonly repoName: string; readonly workspaceId?: string }
   | { readonly kind: 'remove'; readonly path: string; readonly branch: string | null }
   | {
       readonly kind: 'checkout-pr'
@@ -30,6 +31,7 @@ export type WorktreeOverlayAction =
       readonly initialInput?: string
       readonly reuseBlankSessionId?: string
       readonly initialIfExists?: 'reuse' | 'update'
+      readonly workspaceId?: string
     }
 
 let currentAction: WorktreeOverlayAction | null = null
@@ -57,8 +59,13 @@ export function openManageWorktrees(repoFilter?: RepoFilterTarget): void {
 }
 
 /** Open the create-worktree-from-branch modal for a repository workspace. */
-export function openCreateWorktree(repoPath: string, repoName: string): void {
-  currentAction = { kind: 'create', repoPath, repoName }
+export function openCreateWorktree(repoPath: string, repoName: string, workspaceId?: string): void {
+  currentAction = {
+    kind: 'create',
+    repoPath,
+    repoName,
+    ...(workspaceId === undefined ? {} : { workspaceId }),
+  }
   notify()
 }
 
@@ -84,6 +91,7 @@ export function openCheckoutPr(
     ...(opts.initialInput === undefined ? {} : { initialInput: opts.initialInput }),
     ...(opts.reuseBlankSessionId === undefined ? {} : { reuseBlankSessionId: opts.reuseBlankSessionId }),
     ...(opts.initialIfExists === undefined ? {} : { initialIfExists: opts.initialIfExists }),
+    ...(opts.workspaceId === undefined ? {} : { workspaceId: opts.workspaceId }),
   }
   notify()
 }

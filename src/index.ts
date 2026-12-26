@@ -16,7 +16,15 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-settings'
 import { DeferredWorktreeCoordinator, type DeferredAgentLike } from './deferred-worktree.js'
 import { childProcessExec } from './git.js'
-import { isForgeServiceLike, type ForgeServiceLike } from './pr.js'
+import {
+  composeForgeService,
+  isForgeServiceLike,
+  isForgeStatusSubserviceLike,
+  isForgeViewerSubserviceLike,
+  type ForgeServiceLike,
+  type ForgeStatusSubserviceLike,
+  type ForgeViewerSubserviceLike,
+} from './pr.js'
 import { attachLinkedWorktreeGitGrants, isSandboxGitGrantHostLike, isWindowsWorktreeSandboxWriteRestricted, type SandboxPolicyLike } from './sandbox-git-grant.js'
 import {
   executeCreateWorktree, handleArmDeferredWorktree, handleCherryPickCommit, handleCreateBranch, handleCreateTag, handleCreateWorktree, handleDeferredWorktreeAction, handleDeleteBranch, handleDeleteRemoteBranch, handleEnsureDirectory, handleFetch, handleGetDeferredWorktree, handleGroupWorktrees, handleHead, handleInspectWorktree, handleIntegrateBranch, handleMergeCleanup, handlePathExists, handlePrCheckout, handlePrContext, handlePrResolve, handlePush, handlePushPlan, handlePushPreview, handlePurgeDirectory, handleRemoveWorktree, handleRenameBranch, handleResetCommit, handleRestoreBranch, handleRevertCommit, handleSetSessionDirectory, handleStatus, handleSwitch, handleUpdate, handleUpdateAbort, handleUpdateContinue, handleUpdateResolve, handleWorktreesAll,
@@ -252,6 +260,8 @@ export function apply(ctx: Context, config: Config = {}): void {
   let sessionDirectorySetter: ((sessionId: string, path: string) => Promise<string>) | undefined
   let deferredWorktrees: DeferredWorktreeCoordinator | undefined
   let forgeService: ForgeServiceLike | undefined
+  let forgeStatusService: ForgeStatusSubserviceLike | undefined
+  let forgeViewerService: ForgeViewerSubserviceLike | undefined
   let hostAgents: HostAgentRegistryLike | undefined
   let hostSandboxPolicy: Pick<SandboxPolicyLike, 'resolve'> | undefined
 
@@ -271,7 +281,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     sectionPostCreateCopyFiles: () => readVolatile(currentConfig().postCreateCopyFiles),
     sectionPostCreateCommand: () => readVolatile(currentConfig().postCreateCommand),
     sectionManageOfficialWorktrees: () => readVolatile(currentConfig().manageOfficialWorktrees),
-    forge: () => forgeService,
+    forge: () => composeForgeService(forgeService, { status: forgeStatusService, viewer: forgeViewerService }),
     isSandboxGitWriteRestricted,
     ...(sessionDirectorySetter === undefined ? {} : { setSessionDirectory: sessionDirectorySetter }),
     ...(deferredWorktrees === undefined ? {} : { deferredWorktrees }),
@@ -291,6 +301,31 @@ export function apply(ctx: Context, config: Config = {}): void {
         forgeCtx.effect(() => () => {
           if (forgeService === candidate) forgeService = undefined
         }, 'git-worktree: optional forge bridge')
+      }
+    })
+    // DSH 0.4.0+ splits Forge domain operations into `forge:status` and
+    // `forge:viewer` sub-services. Reading a sub-service without listing it in
+    // `inject` throws under Cordis ReflectService, so each sub-service is
+    // bridged inside its own optional injection scope while 0.3.x flat methods
+    // remain supported via `forgeService`.
+    injectOptional(['forge', 'forge:status'], (statusCtx) => {
+      const forge = (statusCtx as unknown as { forge?: { status?: unknown } }).forge
+      const candidate = forge?.status
+      if (isForgeStatusSubserviceLike(candidate)) {
+        forgeStatusService = candidate
+        statusCtx.effect(() => () => {
+          if (forgeStatusService === candidate) forgeStatusService = undefined
+        }, 'git-worktree: optional forge:status bridge')
+      }
+    })
+    injectOptional(['forge', 'forge:viewer'], (viewerCtx) => {
+      const forge = (viewerCtx as unknown as { forge?: { viewer?: unknown } }).forge
+      const candidate = forge?.viewer
+      if (isForgeViewerSubserviceLike(candidate)) {
+        forgeViewerService = candidate
+        viewerCtx.effect(() => () => {
+          if (forgeViewerService === candidate) forgeViewerService = undefined
+        }, 'git-worktree: optional forge:viewer bridge')
       }
     })
     injectOptional(['agents', 'workingDirectory'], (hostCtx) => {

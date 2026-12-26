@@ -261,6 +261,7 @@ type RepoReady = Extract<RepoStatus, { repo: true }>
 interface CreateModalProps {
   readonly repoPath: string
   readonly repoName: string
+  readonly workspaceId?: string
   readonly adoptWorktree: (path: string, options?: AdoptWorktreeOptions) => Promise<void>
   readonly isSwitchSessionDirectory?: (() => boolean) | undefined
   readonly armDeferredWorktree?: ((spec: DeferredWorktreeSpec, options?: AdoptWorktreeOptions) => Promise<void>) | undefined
@@ -287,6 +288,7 @@ export function validateCutoutBranchDraft(
 function CreateWorktreeModal({
   repoPath,
   repoName,
+  workspaceId,
   adoptWorktree,
   isSwitchSessionDirectory,
   armDeferredWorktree,
@@ -395,7 +397,11 @@ function CreateWorktreeModal({
     },
   ): Promise<void> => {
     onCreated(targetPath)
-    await adoptWorktree(targetPath, status === null ? undefined : { repoRoot: status.repoRoot })
+    const adoptOpts: AdoptWorktreeOptions = {
+      ...(status === null ? {} : { repoRoot: status.repoRoot }),
+      ...(workspaceId === undefined ? {} : { preferredWorkspaceId: workspaceId }),
+    }
+    await adoptWorktree(targetPath, Object.keys(adoptOpts).length === 0 ? undefined : adoptOpts)
     if (warnings?.fetchWarning !== undefined) emitToast(t('fetchWarning', { message: warnings.fetchWarning }))
     if (warnings?.excludeWarning !== undefined) emitToast(t('excludeWarning', { message: warnings.excludeWarning }))
     if (warnings?.copyWarning !== undefined) emitToast(t('copyWarning', { message: warnings.copyWarning }))
@@ -413,7 +419,10 @@ function CreateWorktreeModal({
 
   const armDeferred = (spec: DeferredWorktreeSpec): void => {
     if (armDeferredWorktree === undefined || status === null) return
-    void armDeferredWorktree(spec, { repoRoot: status.repoRoot }).then(
+    void armDeferredWorktree(spec, {
+      repoRoot: status.repoRoot,
+      ...(workspaceId === undefined ? {} : { preferredWorkspaceId: workspaceId }),
+    }).then(
       () => {
         setCreating(false)
         onClose()
@@ -772,6 +781,7 @@ export function WorktreeActionHost({
         {...(action.initialInput === undefined ? {} : { initialInput: action.initialInput })}
         {...(action.reuseBlankSessionId === undefined ? {} : { reuseBlankSessionId: action.reuseBlankSessionId })}
         {...(action.initialIfExists === undefined ? {} : { initialIfExists: action.initialIfExists })}
+        {...(action.workspaceId === undefined ? {} : { workspaceId: action.workspaceId })}
         forgeTrackAvailable={canTrack}
         adoptWorktree={adoptWorktree}
         isSwitchSessionDirectory={isSwitchSessionDirectory}
@@ -791,6 +801,7 @@ export function WorktreeActionHost({
     <CreateWorktreeModal
       repoPath={action.repoPath}
       repoName={action.repoName}
+      {...(action.workspaceId === undefined ? {} : { workspaceId: action.workspaceId })}
       adoptWorktree={adoptWorktree}
       isSwitchSessionDirectory={isSwitchSessionDirectory}
       armDeferredWorktree={armDeferredWorktree}

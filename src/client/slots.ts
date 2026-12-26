@@ -26,6 +26,7 @@ export interface PruneTarget {
   readonly path: string
   readonly force: boolean
   readonly workspaceId?: string
+  readonly workspaceIds?: readonly string[]
   readonly archiveSessionIds?: readonly string[]
 }
 
@@ -47,6 +48,12 @@ export interface AdoptWorktreeOptions {
    * host `remote.forgePanel.track` when available.
    */
   readonly trackPrUrl?: string | null | undefined
+  /**
+   * Optional originating Workspace id (from sidebar context menus) so hosts
+   * with multiple Workspaces sharing the same main directory (DSH 0.4.0+)
+   * prefer the exact clicked Workspace.
+   */
+  readonly preferredWorkspaceId?: string | undefined
 }
 
 export interface BranchChipInjected {

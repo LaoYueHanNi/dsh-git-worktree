@@ -44,6 +44,7 @@ export interface CheckoutPrModalProps {
   readonly initialInput?: string
   readonly reuseBlankSessionId?: string
   readonly initialIfExists?: 'reuse' | 'update'
+  readonly workspaceId?: string
   readonly forgeTrackAvailable: boolean
   readonly adoptWorktree: (path: string, options?: AdoptWorktreeOptions) => Promise<void>
   readonly isSwitchSessionDirectory?: (() => boolean) | undefined
@@ -106,6 +107,7 @@ export function CheckoutPrModal({
   initialInput,
   reuseBlankSessionId,
   initialIfExists,
+  workspaceId,
   forgeTrackAvailable,
   adoptWorktree,
   isSwitchSessionDirectory,
@@ -383,6 +385,7 @@ export function CheckoutPrModal({
         {
           ...(reuseBlankSessionId === undefined ? {} : { reuseBlankSessionId }),
           ...(context === null ? {} : { repoRoot: context.repoRoot }),
+          ...(workspaceId === undefined ? {} : { preferredWorkspaceId: workspaceId }),
         },
       )
     }
@@ -474,6 +477,7 @@ export function CheckoutPrModal({
             const adoptOptions: AdoptWorktreeOptions = {
               ...(reuseBlankSessionId === undefined ? {} : { reuseBlankSessionId }),
               ...(context === null ? {} : { repoRoot: context.repoRoot }),
+              ...(workspaceId === undefined ? {} : { preferredWorkspaceId: workspaceId }),
               ...(trackUrl === null ? {} : { trackPrUrl: trackUrl }),
             }
             await adoptWorktree(result.path, Object.keys(adoptOptions).length === 0 ? undefined : adoptOptions)

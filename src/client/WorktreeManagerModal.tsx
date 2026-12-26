@@ -62,6 +62,7 @@ export interface WorktreeManagerFace {
   readonly describeWorktreeOwnership?: (path: string) => {
     readonly running: boolean
     readonly workspaceId?: string | undefined
+    readonly workspaceIds?: readonly string[] | undefined
     readonly archiveIds: readonly string[]
     readonly activity: number
     readonly mode?: 'standalone' | 'session' | 'none' | undefined
@@ -342,6 +343,9 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
     const ownership = face.describeWorktreeOwnership?.(target.path)
     const workspace = workspaceAt(target.path)
     const targetWorkspaceId = ownership !== undefined ? ownership.workspaceId : workspace?.workspaceId
+    const targetWorkspaceIds = ownership?.workspaceIds !== undefined && ownership.workspaceIds.length > 0
+      ? ownership.workspaceIds
+      : (targetWorkspaceId === undefined ? [] : [targetWorkspaceId])
     const targetArchiveIds = ownership !== undefined
       ? [...ownership.archiveIds]
       : (workspace === undefined ? [] : archiveIdsFor(face, workspace.sessionIds))
@@ -353,8 +357,8 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
               console.warn('session archive rejected during folder purge:', reason)
             })
           }
-          if (targetWorkspaceId !== undefined) {
-            await face.deleteWorkspace(targetWorkspaceId)
+          for (const wsId of new Set(targetWorkspaceIds)) {
+            await face.deleteWorkspace(wsId)
           }
         })()
       : removeWorktreeFully(
@@ -368,6 +372,7 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
             path: target.path,
             force: (inspects[target.path]?.dirty ?? 0) > 0,
             ...(targetWorkspaceId === undefined ? {} : { workspaceId: targetWorkspaceId }),
+            ...(targetWorkspaceIds.length > 0 ? { workspaceIds: targetWorkspaceIds } : {}),
             archiveSessionIds: targetArchiveIds,
           },
         )
@@ -449,6 +454,9 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
         const ownership = face.describeWorktreeOwnership?.(entry.path)
         const workspace = workspaceAt(entry.path)
         const targetWorkspaceId = ownership !== undefined ? ownership.workspaceId : workspace?.workspaceId
+        const targetWorkspaceIds = ownership?.workspaceIds !== undefined && ownership.workspaceIds.length > 0
+          ? ownership.workspaceIds
+          : (targetWorkspaceId === undefined ? [] : [targetWorkspaceId])
         const targetArchiveIds = ownership !== undefined
           ? [...ownership.archiveIds]
           : (workspace === undefined ? [] : archiveIdsFor(face, workspace.sessionIds))
@@ -464,6 +472,7 @@ export function WorktreeManagerModal({ open, onClose, face, t, initialRepoFilter
               path: entry.path,
               force: false,
               ...(targetWorkspaceId === undefined ? {} : { workspaceId: targetWorkspaceId }),
+              ...(targetWorkspaceIds.length > 0 ? { workspaceIds: targetWorkspaceIds } : {}),
               archiveSessionIds: targetArchiveIds,
             },
           )
