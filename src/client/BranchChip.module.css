@@ -917,6 +917,7 @@
   font: inherit;
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -928,14 +929,14 @@
 }
 
 .menuEmptyRepoCancelBtn {
-  flex: 1 1 0;
+  flex: 0 0 auto;
   border: 0.5px solid var(--dsw-alias-border-l4);
   background: transparent;
   color: inherit;
 }
 
 .menuEmptyRepoConfirmBtn {
-  flex: 1 1 0;
+  flex: 1 1 auto;
 }
 
 .menuEmptyRepoTriggerBtn:disabled,
