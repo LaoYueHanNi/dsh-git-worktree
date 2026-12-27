@@ -14,7 +14,7 @@ Status: implemented
 2. **多页静态输出（MPA）**：Vite 配置 `index.html`（宣传首页）、`showcase/index.html`（独立实机展示页）与 `changelog/index.html`（更新日志页）三入口，默认以 `SITE_BASE=/dsh-git-worktree/` 构建静态产物，确保在 GitHub Pages 子路径下直接刷新或分享 `/showcase/`、`/changelog/` 链接不出现 404。
 3. **元数据、变更日志、截图与图标单源事实（SSOT）**：`website/vite.config.ts` 在构建时直接读取根目录 `package.json` 注入插件包名、版本号（`version`）与宿主兼容要求（`engines.dsh`），并通过虚拟模块 `virtual:changelog` 解析根目录 `CHANGELOG.md`（首页展示最新版本动态，`/changelog/` 呈现完整历史时间轴与搜索）；同时通过自定义 Vite 插件 `repoAssetsPlugin` 在开发/预览时回源根目录 `docs/images/*` 与 `icon.svg`，生产构建时复制到 `website/dist/`，仓库不存放第二份副本。
 4. **双语与媒体配置集中管理**：全站支持简体中文 / 英文即时切换并同步切换实机截图；B 站宣传片地址集中收敛在 `website/src/config/site.ts` 的 `SITE_META.bilibiliVideoUrl`，采用纯外链跳转卡片（不嵌入第三方视频 `<iframe>`），首页 Hero、宣传片区块、实机页顶部横条与页脚统一透出直达入口。
-5. **增量与发版自动部署**：`.github/workflows/pages.yml` 监听 `package.json`、`CHANGELOG.md`、`website/**`、`docs/images/**`、`icon.svg` 与工作流自身的 `main` 分支推送，以及 GitHub `release` 发布事件和手动 `workflow_dispatch`，日常发版升号、补充更新日志或刷新截图后自动重建站点，平时改动插件业务代码不触发多余构建。
+5. **随正式版本 tag 同步部署**：`.github/workflows/pages.yml` 与 `publish.yml` 保持一致，仅在推送正式版本 tag（`v*`、`[0-9]*`，排除 `*-*` 预发布 tag）时自动构建发布，日常推送 `main` 不再触发 Pages 重建；同时保留 `workflow_dispatch` 供单独修改网站内容时手动发布，并在 GitHub `github-pages` 环境中同步放行 `v*` / `[0-9]*` 标签部署策略。
 
 ## Alternatives considered
 

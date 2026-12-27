@@ -1,19 +1,14 @@
-# GitHub Pages 宣传站自动构建与部署：仅在网站代码或公共截图资产变更时触发，与插件 CI 完全解耦。
+# GitHub Pages 宣传站自动构建与部署：
+# 与 publish.yml 对齐，仅在推送正式版本 tag 时自动重建上线（排除带连字符的预发布 tag），
+# 日常 push 到 main 不会触发部署；需要单独更新站点内容时可通过 workflow_dispatch 手动触发。
 name: pages
 
 on:
   push:
-    branches:
-      - main
-    paths:
-      - 'package.json'
-      - 'CHANGELOG.md'
-      - 'website/**'
-      - 'docs/images/**'
-      - 'icon.svg'
-      - '.github/workflows/pages.yml'
-  release:
-    types: [published]
+    tags:
+      - 'v*'
+      - '[0-9]*'
+      - '!*-*'
   workflow_dispatch:
 
 permissions:
