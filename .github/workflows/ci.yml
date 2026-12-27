@@ -1,4 +1,6 @@
-# 持续集成质量门：对 main 的 push 与 PR 自动执行类型检查、单测、全量构建、兼容门禁、真实 git 冒烟与决策记录校验。
+# 宿主兼容矩阵：同一份源码分别对着 engines.dsh 下限（0.3.0-rc.1）与当前开发基线
+# （0.4.0-rc.1）的 @deepseek-ai/dsh-* 类型与运行时执行类型检查、单测、全量构建、兼容门禁、真实 git 冒烟与决策记录校验。
+# 基线 leg 严格按锁文件安装；下限 leg 回写 devDependencies 中 dsh-* 及配套 cordis/schemastery 版本后重新解析。
 name: ci
 
 on:
@@ -18,8 +20,20 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify
+    name: dsh ${{ matrix.dsh }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dsh: "0.3.0-rc.1" # engines.dsh 下限：锁文件对应不上，需重新解析
+            frozen: false
+            cordis: "~4.2.0"
+            schemastery: "~3.20.0"
+          - dsh: "0.4.0-rc.1" # 当前开发基线：严格按锁文件安装
+            frozen: true
+            cordis: ""
+            schemastery: ""
     steps:
       - uses: actions/checkout@v4
 
@@ -30,8 +44,41 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - name: 安装依赖
+      - name: 回写 devDependencies 中 dsh-* 与配套 vendor 版本为矩阵版本
+        if: ${{ !matrix.frozen }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const target = process.env.DSH_VERSION;
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            for (const name of Object.keys(pkg.devDependencies)) {
+              if (/^@deepseek-ai\/dsh-/.test(name) && /^\d/.test(pkg.devDependencies[name])) {
+                pkg.devDependencies[name] = target;
+              }
+            }
+            if (process.env.CORDIS_VERSION && pkg.devDependencies["@deepseek-ai/cordis"]) {
+              pkg.devDependencies["@deepseek-ai/cordis"] = process.env.CORDIS_VERSION;
+            }
+            if (process.env.SCHEMASTERY_VERSION && pkg.devDependencies["@deepseek-ai/schemastery"]) {
+              pkg.devDependencies["@deepseek-ai/schemastery"] = process.env.SCHEMASTERY_VERSION;
+            }
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          '
+        env:
+          DSH_VERSION: ${{ matrix.dsh }}
+          CORDIS_VERSION: ${{ matrix.cordis }}
+          SCHEMASTERY_VERSION: ${{ matrix.schemastery }}
+
+      - name: 安装依赖（严格锁文件）
+        if: matrix.frozen
         run: pnpm install --frozen-lockfile
+
+      # 下限版本与锁文件对不上，丢弃锁文件从头解析，避免被锁里较新的条目干扰。
+      - name: 安装依赖（重新解析）
+        if: ${{ !matrix.frozen }}
+        run: |
+          rm -f pnpm-lock.yaml
+          pnpm install --no-frozen-lockfile
 
       - name: 类型检查
         run: pnpm run typecheck

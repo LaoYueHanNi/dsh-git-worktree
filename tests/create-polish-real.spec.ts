@@ -61,7 +61,7 @@ async function setupRemoteAndClone() {
   const recorded: Array<{ args: readonly string[]; timeoutMs?: number; nonInteractive?: boolean }> = []
   const exec = makeSafeExec(root, recorded)
 
-  await runGit(exec, root, 'init', '--bare', bareDir)
+  await runGit(exec, root, 'init', '--bare', '-b', 'main', bareDir)
   await runGit(exec, root, 'init', '-b', 'main', seedDir)
   await runGit(exec, seedDir, 'config', 'user.name', 'Test User')
   await runGit(exec, seedDir, 'config', 'user.email', 'test@example.invalid')
