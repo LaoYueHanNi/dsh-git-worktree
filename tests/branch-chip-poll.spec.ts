@@ -4,6 +4,7 @@ import { BranchChipDock } from '../src/client/BranchChip.tsx'
 import { HEAD_POLL_MS } from '../src/client/head-poll.ts'
 import { fetchHead, fetchStatus, requestFetch, requestPush, requestUpdate, type LiveCall } from '../src/client/api.ts'
 import { cancelSyncJob } from '../src/client/sync-job.ts'
+import { peekToast, resetToastsForTest, shiftToast } from '../src/client/toast-bus.ts'
 import type { PushDialogProps } from '../src/client/PushDialog.tsx'
 import type { BranchMenuProps } from '../src/client/BranchMenu.tsx'
 import type { SyncProgressProps } from '../src/client/SyncProgress.tsx'
@@ -120,6 +121,7 @@ function menu(output: unknown): BranchMenuProps {
 describe('BranchChipDock poll recovery', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    resetToastsForTest()
     cwd = 'C:/repo'
     // The server test config compiles JSX using the classic React runtime.
     vi.stubGlobal('React', React)
@@ -139,6 +141,7 @@ describe('BranchChipDock poll recovery', () => {
 
   afterEach(() => {
     hooks.unmount()
+    resetToastsForTest()
     vi.unstubAllGlobals()
     vi.useRealTimers()
   })
@@ -228,17 +231,13 @@ describe('BranchChipDock poll recovery', () => {
     const root = output as React.ReactElement<{ children: React.ReactElement[] }>
     return root.props.children.find(child => child?.type === 'sync-progress')?.props
   }
-  /** The mocked Toast is a bare `span` like the chip's own wrapper: tell them apart by `text`. */
-  function toastProps(output: unknown): { text?: string; onDone?: () => void } | undefined {
-    const root = output as React.ReactElement<{ children: React.ReactElement[] }>
-    return root.props.children.find(child => child?.type === 'span' && (child.props as { text?: string }).text !== undefined)?.props as { text?: string; onDone?: () => void } | undefined
-  }
-  function toast(output: unknown): string | undefined {
-    return toastProps(output)?.text
+  function toast(_output: unknown): string | undefined {
+    return peekToast()?.text
   }
   /** The toast timed out: the queue shows the next one. */
-  function dismiss(output: unknown): void {
-    toastProps(output)?.onDone?.()
+  function dismiss(_output: unknown): void {
+    const head = peekToast()
+    if (head !== undefined) shiftToast(head.seq)
   }
   /** A streamed call the test finishes by hand; an abort resolves it as a failed call. */
   // The first argument is the directory for fetch/update, the body for push.

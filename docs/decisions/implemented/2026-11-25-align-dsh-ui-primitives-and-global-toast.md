@@ -12,7 +12,10 @@ Status: implemented
 
 ## Decision
 
-以最新 RC 版本 **`dsh-v0.2.2-rc.5`** 为视觉与原语基准（同时保持对 `engines.dsh >= 0.2.0-rc.1` 导出交集的完全兼容），完成以下统一收敛：
+> [!NOTE]
+> 本决策中「`BranchChipDock` 在缺少 `shell.overlay` 时的局部 `<Toast>` 回退队列」已于 2026-12-27 由 [DR: 废弃 DSH 0.2.x 运行时支持并升级至 DSH 0.4.0-rc.1 基线](./2026-12-27-drop-dsh-0-2-and-upgrade-0-4-rc-1.md) 取代，统一走全局 `WorktreeToastHost`。
+
+以最新 RC 版本 **`dsh-v0.2.2-rc.5`** 为视觉与原语基准，完成以下统一收敛：
 
 1. **视觉铁律对齐**：
    - 全量清理不存在的 Token 与硬编码色值，统一使用 `--dsw-alias-state-error-primary`、`--dsw-alias-state-warn-primary`、`--dsw-alias-state-success-primary`、`--dsw-alias-state-business-primary`、`--dsw-alias-file-diff-added-marker`、`--dsw-alias-file-diff-deleted-marker`、`--dsw-alias-bg-layer-2` 与 `--dsw-alias-link`。
@@ -23,7 +26,7 @@ Status: implemented
    - `WorktreeManagerModal` 改用原语 `Tag`、`PathLabel`（替代 `direction: rtl`）以及 `IconRefreshOutlineRegular`、`IconCopyOutlineRegular`、`IconRightUpOutlineRegular`。
    - `PushDialog` 与 `CommitGraph` 用 `IconRefreshOutlineRegular` 替换 `↻`，用 `IconChevronDownOutlineRegular` 与原语 `Checkbox` 替换手写 SVG 与复选框。
 3. **跨会话全局 Toast 与交互缺口修复**：
-   - 新增模块级队列 `src/client/toast-bus.ts` 与 `src/client/ToastHost.tsx`，在 `src/client/index.ts` 中向宿主 `shell.overlay` 注册全局 `<WorktreeToastHost />`；若运行在不含 `shell.overlay` 的最小宿主中，`BranchChipDock` 自动回退本地 `<Toast>` 渲染。
+   - 新增模块级队列 `src/client/toast-bus.ts` 与 `src/client/ToastHost.tsx`，在 `src/client/index.ts` 中向宿主 `shell.overlay` 注册全局 `<WorktreeToastHost />`，统一承载 `BranchChipDock` 的跨会话 Toast 通知。
    - `BranchChipDock` 补齐 `copyWarning` 展示，并新增 `src/client/git-error.ts` 将常见 `switch`（脏工作区/分支缺失）、`deleteBranch`（未合并/已检出）与 `worktree`（分支占用/目录已存在）错误转译为本地化提示。
    - `WorktreeManagerModal` 统一抽出带竞态序号的 `loadWorktrees`，新增顶部「刷新」按钮、行级「打开会话」与「复制路径」动作，并在删除后完整重查 `inspectWorktree` 与 `runningPaths`。
    - `CardForm` 新增与后端 `src/copy-files.ts` 同构的 `isSafeCopyRelativePath` 实时校验（阻止保存绝对路径与 `..`）及 `postCreateCopyFiles` 用户层落盘核验。

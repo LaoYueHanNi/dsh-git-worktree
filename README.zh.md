@@ -10,7 +10,7 @@
   <a href="https://awesome-dsh-plugin.com"><img src="https://awesome-dsh-plugin.com/badge.svg" alt="awesome · DSH plugin" height="20" /></a>
   <a href="https://www.npmjs.com/package/@laoyuehanni/dsh-git-worktree"><img src="https://img.shields.io/npm/v/%40laoyuehanni%2Fdsh-git-worktree?color=cb3837" alt="npm version" height="20" /></a>
   <a href="https://www.npmjs.com/package/@laoyuehanni/dsh-git-worktree"><img src="https://img.shields.io/npm/dm/%40laoyuehanni%2Fdsh-git-worktree?color=0ea5e9" alt="npm downloads" height="20" /></a>
-  <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/dsh-%3E%3D0.2.0--rc.1-6366f1" alt="dsh >= 0.2.0-rc.1" height="20" /></a>
+  <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/dsh-%3E%3D0.3.0--rc.1-6366f1" alt="dsh >= 0.3.0-rc.1" height="20" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/LaoYueHanNi/dsh-git-worktree" alt="MIT License" height="20" /></a>
 </p>
 
@@ -40,7 +40,7 @@
 
 ## 安装
 
-需要 `web` profile（`dsh web`）以及 **dsh `0.2.0-rc.1` / `0.3.0-rc` / `0.4.0-alpha`** 或更新宿主。
+需要 `web` profile（`dsh web`）以及 **DSH >= 0.3.0-rc.1**（兼容 `0.3.x` 与 `0.4.x` 宿主；仍在使用 DSH `0.2.x` 的用户请停留在插件 `0.4.x`）。
 
 ### 方式一：命令行安装（npm）
 

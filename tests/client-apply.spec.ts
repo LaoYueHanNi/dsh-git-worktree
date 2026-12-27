@@ -253,7 +253,7 @@ describe('client apply', () => {
     expect(ctx.slotNames).toContain('conversation.input.left')
   })
 
-  it('prefers SyncedConfig over configForms for read-only switches when provided', () => {
+  it('reads read-only switches from SyncedConfig', () => {
     const ctx = new FakeCtx()
     let openGraph = true
     apply(ctx as never, {
@@ -270,21 +270,22 @@ describe('client apply', () => {
     expect(face.openGraphByDefault()).toBe(false)
   })
 
-  it('falls back to configForms when SyncedConfig is absent', () => {
+  it('uses safe defaults when SyncedConfig fields are omitted without falling back to configForms', () => {
     const ctx = new FakeCtx()
     const origGet = ctx.configForms.get
     ctx.configForms.get = (<T, >(entryId: string) => {
       const base = origGet<T>(entryId)
       return {
         ...base,
-        getSnapshot: () => ({ status: 'ready', value: { openGraphByDefault: true } as unknown as T, user: undefined, writable: true }),
+        getSnapshot: () => ({ status: 'ready', value: { openGraphByDefault: true, switchSessionDirectory: true } as unknown as T, user: undefined, writable: true }),
       }
     }) as typeof ctx.configForms.get
     apply(ctx as never)
     const options = ctx.registrationOf('conversation.input.left')
     const face = (options.inject as () => BranchChipInjected)()
 
-    expect(face.openGraphByDefault()).toBe(true)
+    expect(face.openGraphByDefault()).toBe(false)
+    expect(face.isSwitchSessionDirectory?.()).toBe(false)
   })
 
   it('registers the global toast host in shell.overlay and injects openWorktree into the manager face', async () => {
@@ -293,7 +294,6 @@ describe('client apply', () => {
     expect(ctx.slotNames).toContain('shell.overlay')
     expect(ctx.slotNames).toContain('sidebar.session.row.trailing')
     expect(ctx.slotNames).toContain('sidebar.session.row.hover')
-    expect(ctx.slotNames).toContain('sidebar.workspaces.session.menu.item')
     expect(ctx.registered.some(r => r.options.name === 'shell.overlay' && r.options.id === 'git-worktree-actions')).toBe(true)
     const options = ctx.registrationOf('plugins.bundle.config')
     const injected = (options.inject as () => { manager: { openWorktree: (path: string) => Promise<void> } })()
@@ -304,7 +304,7 @@ describe('client apply', () => {
     expect(ctx.uiWorkspace.started).toEqual([['ws-1']])
   })
 
-  it('registers native contextMenus and unmounts legacy session menu fallback when contextMenus is available', () => {
+  it('registers native contextMenus and icon slots when contextMenus is available', () => {
     const ctx = new FakeCtx()
     const menuRegistrations: Array<{ target: string; id: string }> = []
     const menuCtx = Object.assign(ctx, {
@@ -331,7 +331,6 @@ describe('client apply', () => {
       { target: 'sessionHeader', id: 'git-worktree.sessionHeader' },
     ])
     expect(ctx.slotNames).toContain('contextMenu.icon')
-    expect(ctx.slotNames).not.toContain('sidebar.workspaces.session.menu.item')
   })
 
   it('never reads ctx.remote.forgePanel without inject and bridges remote.forgePanel lazily via ctx.inject', async () => {

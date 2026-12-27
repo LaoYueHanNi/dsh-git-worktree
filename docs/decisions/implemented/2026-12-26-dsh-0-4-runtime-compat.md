@@ -29,7 +29,7 @@ Status: implemented
    - `CONTEXT_MENU_ORDER.workspace` 由 `250` 调整为 `260`，排在 0.4.0 内置 `workspace.archiveAllSessions`（`250`）之后、`workspace.delete`（`300`）之前。
 4. **放宽 `peerDependencies` 预发布范围（[package.json](../../../package.json)）**：
    - `@deepseek-ai/dsh-host-webserver` 与 `@deepseek-ai/dsh-settings` 放宽为 `>=0.2.0-rc.1 || >=0.3.0-rc.1 || >=0.4.0-alpha.1`；不修改 `version`、`devDependencies` 与 `engines.dsh`。
-   - 后续在 DSH `0.4.0` 发布正式版后移除 `0.2.x` 支持与清理历史兼容层的计划，继续在 [DSH 0.4.0 正式版后移除 0.2.x 支持与新能力跟进](../proposed/2026-12-26-dsh-0-4-compat-and-adaptation.md) 中跟踪。
+   - 后续移除 `0.2.x` 支持与升级基线已由 [废弃 DSH 0.2.x 运行时支持并升级至 DSH 0.4.0-rc.1 基线](./2026-12-27-drop-dsh-0-2-and-upgrade-0-4-rc-1.md) 落地实施，未实施的 P2 新能力继续在 [DSH 0.4.0 新能力跟进（P2）](../proposed/2026-12-26-dsh-0-4-compat-and-adaptation.md) 中跟踪。
 
 ## Alternatives considered
 

@@ -1,5 +1,5 @@
 /**
- * Native sidebar decorations for linked worktree sessions (DSH 0.2.2-rc.5+):
+ * Native sidebar decorations for linked worktree sessions (DSH 0.3.0+):
  * - `SidebarWorktreeTrailing` renders a subtle branch icon in `sidebar.session.row.trailing`
  * - `SidebarWorktreeHover` renders repository + branch identity in `sidebar.session.row.hover`
  *

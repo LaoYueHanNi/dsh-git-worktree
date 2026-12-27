@@ -113,7 +113,7 @@ export function selectSessionDirectory(
 
 /**
  * Whether `sessionId` is currently managed by official worktree projections:
- * - DSH 0.2.x / 0.3.x: `forgeWorktree` (from `client-ui-forge`)
+ * - DSH 0.3.x: `forgeWorktree` (from `client-ui-forge`)
  * - DSH 0.4.0+: `sessionWorktree` (from `experimental-worktree` / `client-ui-worktree`)
  * Checks both `projectionsBySession` and `byId.projectionValues`.
  */

@@ -15,10 +15,8 @@ const PACKAGE_DIR = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ID: string = createRequire(import.meta.url)('./package.json').name
 
 /**
- * CSS Modules stylesheet collection: new DSH hosts (0.2.2+ client-module-metadata)
- * read `meta().stylesheets` and own `<style>` mount/unmount lifecycle; legacy
- * hosts that ignore `meta` fall back to mounting `<style data-plugin-css>` inside
- * `ctx.effect` so styles are removed on plugin dispose.
+ * CSS Modules stylesheet collection: DSH 0.3.0+ hosts read `meta().stylesheets`
+ * via client-module-metadata and own the `<style>` mount/unmount lifecycle.
  */
 const CSS_VIRTUAL_PREFIX = '\0git-worktree-css:'
 const CSS_VIRTUAL_SUFFIX = '?inline'
@@ -95,7 +93,7 @@ export default defineConfig({
   plugins: [cssModulesInline(PLUGIN_ID)],
   outputOptions: {
     entryFileNames: 'client.js',
-    banner: `window.__ModuleLoader__.load((() => { const __dsh_id = ${JSON.stringify(PLUGIN_ID)}; let __dsh_meta_used = false; const __dsh_factory = (require) => {`,
+    banner: `window.__ModuleLoader__.load((() => { const __dsh_id = ${JSON.stringify(PLUGIN_ID)}; const __dsh_factory = (require) => {`,
     footer(chunk: { modules: Record<string, unknown> }) {
       const entries: CompiledStylesheet[] = []
       for (const moduleId of Object.keys(chunk.modules)) {
@@ -103,8 +101,8 @@ export default defineConfig({
         if (sheet !== undefined) entries.push(sheet)
       }
       entries.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
-      const serialized = JSON.stringify(entries.map(e => [e.path, e.tagId, e.css]))
-      return `const __dsh_exports = module.exports; const __dsh_result = (__dsh_exports && typeof __dsh_exports.apply === 'function') ? Object.assign({}, __dsh_exports, { apply(ctx, config) { if (!__dsh_meta_used && typeof document !== 'undefined' && ctx && typeof ctx.effect === 'function') { ctx.effect(() => { if (__dsh_meta_used) return () => {}; const mounted = []; for (const [, tagId, css] of __dsh_sheets) { if (document.querySelector('style[data-plugin-css=' + JSON.stringify(tagId) + ']') === null) { const tag = document.createElement('style'); tag.dataset.plugin = __dsh_id; tag.dataset.pluginCss = tagId; tag.textContent = css; document.head.appendChild(tag); mounted.push(tag); } } return () => { for (const tag of mounted) tag.remove(); }; }, 'git-worktree: fallback stylesheets'); } return __dsh_exports.apply.call(this, ctx, config); } }) : __dsh_exports; return __dsh_result; }; const __dsh_sheets = ${serialized}; const __dsh_remove_fallback = () => { if (typeof document === 'undefined') return; for (const [, tagId] of __dsh_sheets) { const el = document.querySelector('style[data-plugin-css=' + JSON.stringify(tagId) + ']'); if (el) el.remove(); } }; return { id: __dsh_id, meta: () => { __dsh_meta_used = true; __dsh_remove_fallback(); const stylesheets = {}; for (const [path, , css] of __dsh_sheets) stylesheets[path] = { text: () => css }; return { stylesheets }; }, factory: __dsh_factory }; })());`
+      const serialized = JSON.stringify(entries.map(e => [e.path, e.css]))
+      return `return module.exports; }; const __dsh_sheets = ${serialized}; return { id: __dsh_id, meta: () => { const stylesheets = {}; for (const [path, css] of __dsh_sheets) stylesheets[path] = { text: () => css }; return { stylesheets }; }, factory: __dsh_factory }; })());`
     },
     intro: 'var module = { exports: {} }; var exports = module.exports;',
   },

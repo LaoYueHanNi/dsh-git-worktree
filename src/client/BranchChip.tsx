@@ -65,7 +65,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Button, Checkbox, IconBranchOutlineRegular, Modal, Toast,
+  Button, Checkbox, IconBranchOutlineRegular, Modal,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: merges SessionStandardProps / GlobalStandardProps (`sessionId`,
@@ -92,7 +92,7 @@ import type { BranchChipInjected } from './slots.ts'
 import { cancelSyncJob, findSyncJob, recordPushFailure, runSyncJob, subscribeSyncJobs, takePushFailure, type PushFailure, type SyncJob } from './sync-job.ts'
 import { openCheckoutPr } from './action-bus.ts'
 import { explainGitOpFailure, type GitOpFailureKind } from './git-error.ts'
-import { emitToast, hasGlobalToastHost, type ToastAction } from './toast-bus.ts'
+import { emitToast, type ToastAction } from './toast-bus.ts'
 import { deleteBranchAfterRemoval } from './worktree-remove-flow.ts'
 import { explainUpdateFailure, updateErrorText, type UpdateFailureKind } from './update-error.ts'
 import { explainFetchFailure, type FetchFailureKind } from './fetch-error.ts'
@@ -574,17 +574,8 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
    * while a probe is in flight keeps showing the new path's loading line. */
   const [removalPath, setRemovalPath] = useState<string | null>(null)
   const [removalFacts, setRemovalFacts] = useState<RemovalFacts>(undefined)
-  /** Local fallback queue when `shell.overlay` toast host is absent (e.g. legacy/minimal shells). */
-  const [toasts, setToasts] = useState<readonly { seq: number; text: string; tone?: 'success' }[]>([])
-  const toastSeq = useRef(0)
   const pushToast = useCallback((text: string, tone?: 'success', action?: ToastAction) => {
-    if (hasGlobalToastHost()) {
-      emitToast(text, tone, action)
-      return
-    }
-    toastSeq.current += 1
-    const seq = toastSeq.current
-    setToasts(queue => [...queue, { seq, text, ...(tone === undefined ? {} : { tone }) }])
+    emitToast(text, tone, action)
   }, [])
   const chipRef = useRef<HTMLButtonElement | null>(null)
   const busyRef = useRef(false)
@@ -2643,14 +2634,6 @@ export function BranchChipDock({ sessionId, useSessions, useSession, adoptWorktr
           </Modal>
         )
       })()}
-      {toasts[0] !== undefined && (
-        <Toast
-          key={toasts[0].seq}
-          text={toasts[0].text}
-          {...(toasts[0].tone === undefined ? {} : { tone: toasts[0].tone })}
-          onDone={() => { setToasts(queue => queue.slice(1)) }}
-        />
-      )}
     </>
   )
 }

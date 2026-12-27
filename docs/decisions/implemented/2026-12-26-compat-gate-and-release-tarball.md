@@ -41,4 +41,4 @@ Status: implemented
 ## Consequences
 
 - **所得**：清单/兼容范围/补丁/词典/决策记录五类契约由机器在本地与 CI 自动守门；每个 PR 与主干提交都有完整可复现的验证流水线；每次发版在保留 npm OIDC provenance 的同时，自动产出可校验的 GitHub Release 预构建 `.tgz` 与 `SHA256SUMS`，彻底打通离线与避开冷却期的安装路径。
-- **代价**：新增一份门禁脚本、CI workflow 与门禁单测需随 `package.json` 关键字段结构演进同步维护（例如未来在 [DSH 0.4.0 正式版后移除 0.2.x 支持](../proposed/2026-12-26-dsh-0-4-compat-and-adaptation.md) 抬升 `engines.dsh` 时须同步收紧 `peerDependencies`，否则门禁会按预期阻断）；`publish.yml` 增加一次 `pnpm pack` 与 Release 资产上传步骤（耗时数秒）。
+- **代价**：新增一份门禁脚本、CI workflow 与门禁单测需随 `package.json` 关键字段结构演进同步维护（例如在 [废弃 DSH 0.2.x 运行时支持并升级至 DSH 0.4.0-rc.1 基线](./2026-12-27-drop-dsh-0-2-and-upgrade-0-4-rc-1.md) 抬升 `engines.dsh` 时同步收紧了 `peerDependencies` 并追加了最低版本下限校验）；`publish.yml` 增加一次 `pnpm pack` 与 Release 资产上传步骤（耗时数秒）。

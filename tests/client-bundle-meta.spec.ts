@@ -1,12 +1,7 @@
 /**
- * Verifies the built browser bundle (`lib/client.js`) against both DSH client
- * stylesheet protocols in pure Node (no jsdom dependency):
- *   1. New hosts (DSH 0.2.2+ client-module-metadata / DocumentStyles): consume
- *      `manifest.meta().stylesheets` without leaving any fallback `<style data-plugin-css>`.
- *   2. Legacy hosts: ignore `meta`, mount fallback `<style data-plugin-css>`
- *      inside `ctx.effect`, and remove them on dispose.
- *   3. Mixed order (`apply()` before `meta()`): invoking `meta()` removes
- *      previously mounted fallback `<style>` elements.
+ * Verifies the built browser bundle (`lib/client.js`) against the DSH
+ * client-module-metadata / DocumentStyles protocol (DSH >= 0.3.0-rc.1) in pure
+ * Node without a DOM dependency.
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -25,45 +20,8 @@ interface LoadedManifest {
   }
 }
 
-interface FakeStyleEl {
-  dataset: Record<string, string>
-  textContent: string
-  remove: () => void
-}
-
 const BUNDLE_PATH = resolve(import.meta.dirname, '..', 'lib', 'client.js')
 const PLUGIN_ID = '@laoyuehanni/dsh-git-worktree'
-
-function installFakeDom(): { tags: FakeStyleEl[] } {
-  const tags: FakeStyleEl[] = []
-  const fakeDocument = {
-    head: {
-      appendChild(el: FakeStyleEl) {
-        tags.push(el)
-        return el
-      },
-    },
-    createElement() {
-      const el: FakeStyleEl = {
-        dataset: {},
-        textContent: '',
-        remove() {
-          const idx = tags.indexOf(el)
-          if (idx >= 0) tags.splice(idx, 1)
-        },
-      }
-      return el
-    },
-    querySelector(selector: string): FakeStyleEl | null {
-      const match = /^style\[data-plugin-css="(.+)"\]$/.exec(selector)
-      if (match === null) return null
-      const tagId = match[1]
-      return tags.find(tag => tag.dataset.pluginCss === tagId) ?? null
-    },
-  }
-  vi.stubGlobal('document', fakeDocument)
-  return { tags }
-}
 
 function evaluateBundle(): LoadedManifest {
   const code = readFileSync(BUNDLE_PATH, 'utf8')
@@ -126,8 +84,7 @@ describe.skipIf(!existsSync(BUNDLE_PATH))('built client bundle client-module-met
     vi.unstubAllGlobals()
   })
 
-  it('exposes meta().stylesheets and skips fallback DOM injection on new hosts', () => {
-    const { tags } = installFakeDom()
+  it('exposes meta().stylesheets and exports an apply() factory without DOM fallback', () => {
     const manifest = evaluateBundle()
     expect(manifest.id).toBe(PLUGIN_ID)
     expect(typeof manifest.meta).toBe('function')
@@ -144,37 +101,9 @@ describe.skipIf(!existsSync(BUNDLE_PATH))('built client bundle client-module-met
 
     const exports = manifest.factory(stubPlatformRequire)
     const { ctx, dispose } = createFakeClientContext()
-    exports.apply?.(ctx)
-    expect(tags.length).toBe(0)
-    dispose()
-  })
-
-  it('mounts fallback styles on legacy hosts and cleans them up on dispose', () => {
-    const { tags } = installFakeDom()
-    const manifest = evaluateBundle()
-    const exports = manifest.factory(stubPlatformRequire)
-    const { ctx, dispose } = createFakeClientContext()
-
-    exports.apply?.(ctx)
-    expect(tags.length).toBeGreaterThanOrEqual(6)
-    expect(tags.every(el => el.dataset.plugin === PLUGIN_ID)).toBe(true)
-
-    dispose()
-    expect(tags.length).toBe(0)
-  })
-
-  it('removes already-mounted fallback styles if meta() is invoked after apply()', () => {
-    const { tags } = installFakeDom()
-    const manifest = evaluateBundle()
-    const exports = manifest.factory(stubPlatformRequire)
-    const { ctx, dispose } = createFakeClientContext()
-
-    exports.apply?.(ctx)
-    expect(tags.length).toBeGreaterThanOrEqual(6)
-
-    const meta = manifest.meta!()
-    expect(Object.keys(meta.stylesheets ?? {}).length).toBeGreaterThanOrEqual(6)
-    expect(tags.length).toBe(0)
+    exports.apply?.(ctx, {
+      openGraphByDefault: { get: () => false, subscribe: () => () => {} },
+    })
     dispose()
   })
 })

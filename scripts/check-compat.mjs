@@ -74,13 +74,21 @@ export function parseUnionRange(range) {
   if (branches.some((b) => b === '')) return null
   const parsed = []
   for (const branch of branches) {
-    // 允许单分支里带上限约束，例如 ">=0.2.0-rc.1 <0.5.0"；首段必须是合法下界。
+    // 允许单分支里带上限约束，例如 ">=0.3.0-rc.1 <0.5.0"；首段必须是合法下界。
     const tokens = branch.split(/\s+/).filter(Boolean)
     const lower = parseLowerBound(tokens[0])
     if (lower === null) return null
     parsed.push(lower)
   }
   return parsed
+}
+
+const MIN_SUPPORTED_DSH = {
+  major: 0,
+  minor: 3,
+  patch: 0,
+  prerelease: 'rc.1',
+  core: '0.3.0-rc.1',
 }
 
 function compareCoreVersion(a, b) {
@@ -274,6 +282,11 @@ export function checkCompat(rootDir = DEFAULT_ROOT, options = {}) {
         // 按版本号排序取最低下界
         const engineMin = [...dshEngineBounds].sort(compareCoreVersion)[0]
         const hostMin = [...hostBounds].sort(compareCoreVersion)[0]
+        if (compareCoreVersion(engineMin, MIN_SUPPORTED_DSH) < 0) {
+          errs.push(
+            `engines.dsh 最低版本 (${engineMin.core}) 低于当前受支持下限 (${MIN_SUPPORTED_DSH.core})`,
+          )
+        }
         if (engineMin.core !== hostMin.core) {
           errs.push(
             `engines.dsh 最低版本 (${engineMin.core}) 与宿主 peerDependencies 最低版本 (${hostMin.core}) 不一致`,

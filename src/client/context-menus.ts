@@ -1,6 +1,6 @@
 /**
  * Native DSH `ctx.contextMenus` contributions for `workspace`, `session`, and
- * `sessionHeader` targets (DSH >= 0.2.2-rc.5).
+ * `sessionHeader` targets (DSH >= 0.3.0-rc.1).
  *
  * Pure synchronous lookup against `WorkspaceGitCache` keeps menu opening
  * instantaneous: non-git directories and non-worktree sessions emit empty
@@ -41,7 +41,7 @@ export interface ContextMenuContributionLike<K extends keyof GitWorktreeContextM
   ): readonly ContextMenuActionLike[] | Promise<readonly ContextMenuActionLike[]>
 }
 
-/** Minimal service face matching `ctx.contextMenus` in DSH 0.2.2-rc.5+. */
+/** Minimal service face matching `ctx.contextMenus` in DSH 0.3.0+. */
 export interface ContextMenusLike {
   register<K extends keyof GitWorktreeContextMenuTargetMap>(contribution: ContextMenuContributionLike<K>): () => void
 }

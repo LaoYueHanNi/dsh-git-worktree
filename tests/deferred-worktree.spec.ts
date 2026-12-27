@@ -668,7 +668,9 @@ describe('client apply() deferred worktree integration', () => {
       remote: {},
     }
 
-    apply(ctx as never)
+    apply(ctx as never, {
+      switchSessionDirectory: { get: () => initialSection.switchSessionDirectory, subscribe: () => () => {} },
+    })
     const chipEntry = registered.find(entry => entry.name === 'conversation.input.left' && entry.id === 'git-worktree')
     const dockEntry = registered.find(entry => entry.name === 'conversation.input.dock' && entry.id === 'git-worktree-deferred')
     const chip = chipEntry?.inject?.() as unknown as BranchChipInjected
@@ -776,7 +778,9 @@ describe('client apply() deferred worktree integration', () => {
       },
       connection: {},
       remote: {},
-    } as never)
+    } as never, {
+      switchSessionDirectory: { get: () => true, subscribe: () => () => {} },
+    })
 
     const chip = registered.find(r => r.name === 'conversation.input.left')?.inject?.() as BranchChipInjected
     await chip.armDeferredWorktree?.({ repoPath, branch: 'main', cutout: true, random: true }, { repoRoot: repoPath })
@@ -969,7 +973,9 @@ describe('client apply() deferred worktree integration', () => {
       },
       connection: {},
       remote: {},
-    } as never)
+    } as never, {
+      switchSessionDirectory: { get: () => true, subscribe: () => () => {} },
+    })
 
     const chip = registered.find(r => r.name === 'conversation.input.left')?.inject?.() as BranchChipInjected
     await chip.adoptWorktree(targetWt, { repoRoot: repoPath })

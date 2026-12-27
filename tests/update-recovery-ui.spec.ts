@@ -169,7 +169,9 @@ function buildMockClientCtx(options: {
     remote: {},
   }
 
-  apply(ctx as never)
+  apply(ctx as never, {
+    switchSessionDirectory: { get: () => options.switchSessionDirectory, subscribe: () => () => {} },
+  })
   return {
     injected: capturedChipInject!(),
     startSession,

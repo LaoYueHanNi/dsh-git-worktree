@@ -289,6 +289,23 @@ describe('client apply: official entry override & shared-workspace mode', () => 
     const deletedWorkspaces: string[] = []
     let formValue: SectionValue = {}
     const formListeners = new Set<() => void>()
+    const syncedListeners = new Set<() => void>()
+    const syncedConfig = {
+      hideOfficialWorktreeEntry: {
+        get: () => formValue.hideOfficialWorktreeEntry,
+        subscribe: (fn: () => void) => {
+          syncedListeners.add(fn)
+          return () => { syncedListeners.delete(fn) }
+        },
+      },
+      switchSessionDirectory: {
+        get: () => formValue.switchSessionDirectory,
+        subscribe: (fn: () => void) => {
+          syncedListeners.add(fn)
+          return () => { syncedListeners.delete(fn) }
+        },
+      },
+    }
     const workspaceItems: Array<{ workspaceId: string; path: string; sessionIds: string[] }> = []
     const sessionSummaries: Record<string, { cwd?: string; running: boolean; blank: boolean; updatedAt: number; projectionValues?: Record<string, unknown> }> = {}
 
@@ -352,10 +369,12 @@ describe('client apply: official entry override & shared-workspace mode', () => 
     const setFormValue = (next: SectionValue) => {
       formValue = next
       for (const fn of formListeners) fn()
+      for (const fn of syncedListeners) fn()
     }
 
     return {
       ctx,
+      syncedConfig,
       registered,
       createdWorkspaces,
       startedWorkspaces,
@@ -372,7 +391,7 @@ describe('client apply: official entry override & shared-workspace mode', () => 
 
   it('shadows official conversation.hero.options forge-panel.worktree by default and releases when toggled off', () => {
     const h = makeClientCtx()
-    apply(h.ctx as never)
+    apply(h.ctx as never, h.syncedConfig)
     const activeOverrides = () => h.registered.filter(
       r => !r.disposed && r.options.name === 'conversation.hero.options' && r.options.id === 'forge-panel.worktree',
     )
@@ -406,7 +425,7 @@ describe('client apply: official entry override & shared-workspace mode', () => 
       },
     })
     vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ sessionId: 's-blank', path: '/repo/.dsh/gitworktree/feat', facts: {} }), { status: 200 }))
-    apply(strictCtx as never)
+    apply(strictCtx as never, h.syncedConfig)
     const chipEntry = h.registered.find(r => r.options.name === 'conversation.input.left')!
     const face = (chipEntry.options.inject as () => BranchChipInjected)()
 
@@ -423,7 +442,7 @@ describe('client apply: official entry override & shared-workspace mode', () => 
       calls.push({ url, body: init?.body === undefined ? undefined : JSON.parse(init.body) })
       return new Response(JSON.stringify({ sessionId: 's-blank', path: '/repo/.dsh/gitworktree/feat', facts: {} }), { status: 200 })
     })
-    apply(h.ctx as never)
+    apply(h.ctx as never, h.syncedConfig)
     const chipEntry = h.registered.find(r => r.options.name === 'conversation.input.left')!
     const face = (chipEntry.options.inject as () => BranchChipInjected)()
 
@@ -444,7 +463,7 @@ describe('client apply: official entry override & shared-workspace mode', () => 
       calls.push({ url, body: init?.body === undefined ? undefined : JSON.parse(init.body) })
       return new Response(JSON.stringify({ sessionId: 's-new-1', path: '/repo/.dsh/gitworktree/feat', facts: {} }), { status: 200 })
     })
-    apply(h.ctx as never)
+    apply(h.ctx as never, h.syncedConfig)
     const chipEntry = h.registered.find(r => r.options.name === 'conversation.input.left')!
     const face = (chipEntry.options.inject as () => BranchChipInjected)()
 
@@ -491,7 +510,7 @@ describe('client apply: official entry override & shared-workspace mode', () => 
       calls.push(url)
       return new Response(JSON.stringify({ facts: {} }), { status: 200 })
     })
-    apply(h.ctx as never)
+    apply(h.ctx as never, h.syncedConfig)
     const chipEntry = h.registered.find(r => r.options.name === 'conversation.input.left')!
     const face = (chipEntry.options.inject as () => BranchChipInjected)()
 
@@ -519,7 +538,7 @@ describe('client apply: official entry override & shared-workspace mode', () => 
       if (url === ROUTE_EXISTS) return new Response(JSON.stringify({ exists: {} }), { status: 200 })
       return new Response(JSON.stringify({ facts: {} }), { status: 200 })
     })
-    apply(h.ctx as never)
+    apply(h.ctx as never, h.syncedConfig)
     const chipEntry = h.registered.find(r => r.options.name === 'conversation.input.left')!
     const face = (chipEntry.options.inject as () => BranchChipInjected)()
 
@@ -559,7 +578,7 @@ describe('client apply: official entry override & shared-workspace mode', () => 
       },
     }
     vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ facts: {} }), { status: 200 }))
-    apply(h.ctx as never)
+    apply(h.ctx as never, h.syncedConfig)
     const trailingEntry = h.registered.find(r => r.options.name === 'sidebar.session.row.trailing')!
     const badgeFace = (trailingEntry.options.inject as () => {
       shouldDecorateSession: (sessionId: string, effectivePath: string) => boolean
@@ -700,7 +719,9 @@ describe('official worktree manager toggle, binding mode badges, and Rule A adop
       connection: {},
       remote: {},
     }
-    apply(ctx as never)
+    apply(ctx as never, {
+      switchSessionDirectory: { get: () => true, subscribe: () => () => {} },
+    })
     const chip = registered.find(r => r.name === 'conversation.input.left')?.inject?.() as BranchChipInjected
 
     await chip.adoptWorktree('/repo/.dsh/gitworktree/old', { reuseBlankSessionId: 's-main-blank', repoRoot: '/repo' })

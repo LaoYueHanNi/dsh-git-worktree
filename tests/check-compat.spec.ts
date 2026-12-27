@@ -56,23 +56,23 @@ function makeFixture(overrides: {
     },
     peerDependencies: {
       '@deepseek-ai/cordis': '^4.0.4',
-      '@deepseek-ai/dsh-host-webserver': '>=0.2.0-rc.1 || >=0.3.0-rc.1 || >=0.4.0-alpha.1',
-      '@deepseek-ai/dsh-settings': '>=0.2.0-rc.1 || >=0.3.0-rc.1 || >=0.4.0-alpha.1',
+      '@deepseek-ai/dsh-host-webserver': '>=0.3.0-rc.1 || >=0.4.0-alpha.1',
+      '@deepseek-ai/dsh-settings': '>=0.3.0-rc.1 || >=0.4.0-alpha.1',
       '@deepseek-ai/schemastery': '^3.18.4',
     },
     devDependencies: {
-      '@deepseek-ai/cordis': '^4.2.0',
-      '@deepseek-ai/dsh-host-webserver': '0.3.0-rc.1',
-      '@deepseek-ai/dsh-settings': '0.3.0-rc.1',
-      '@deepseek-ai/schemastery': '^3.20.0',
-      '@deepseek-ai/dsh-client-ui-conversation': '0.3.0-rc.1',
-      '@deepseek-ai/dsh-client-ui-settings': '0.3.0-rc.1',
-      '@deepseek-ai/dsh-client-ui-plugin-manager': '0.3.0-rc.1',
-      '@deepseek-ai/dsh-client-ui-workspace': '0.3.0-rc.1',
+      '@deepseek-ai/cordis': '^4.3.0',
+      '@deepseek-ai/dsh-host-webserver': '0.4.0-rc.1',
+      '@deepseek-ai/dsh-settings': '0.4.0-rc.1',
+      '@deepseek-ai/schemastery': '^3.21.0',
+      '@deepseek-ai/dsh-client-ui-conversation': '0.4.0-rc.1',
+      '@deepseek-ai/dsh-client-ui-settings': '0.4.0-rc.1',
+      '@deepseek-ai/dsh-client-ui-plugin-manager': '0.4.0-rc.1',
+      '@deepseek-ai/dsh-client-ui-workspace': '0.4.0-rc.1',
     },
     engines: {
       node: '>=22.19',
-      dsh: '>=0.2.0-rc.1',
+      dsh: '>=0.3.0-rc.1',
     },
     ...overrides.pkg,
   }
@@ -130,19 +130,36 @@ describe('check-compat', () => {
   })
 
   it('parses multi-branch semver ranges and cordis patch entries', () => {
-    const parsed = parseUnionRange('>=0.2.0-rc.1 || >=0.3.0-rc.1 || >=0.4.0-alpha.1')
-    expect(parsed?.map((b) => b.core)).toEqual(['0.2.0-rc.1', '0.3.0-rc.1', '0.4.0-alpha.1'])
-    expect(parseUnionRange('>=0.2.0 || ')).toBeNull()
+    const parsed = parseUnionRange('>=0.3.0-rc.1 || >=0.4.0-alpha.1')
+    expect(parsed?.map((b) => b.core)).toEqual(['0.3.0-rc.1', '0.4.0-alpha.1'])
+    expect(parseUnionRange('>=0.3.0 || ')).toBeNull()
 
     const patch = parseCordisPatchEntries(`# comment\n- insert:\n    - id: git-worktree\n      name: '@laoyuehanni/dsh-git-worktree'\n`)
     expect(patch.hasInsert).toBe(true)
     expect(patch.entries).toEqual([{ id: 'git-worktree', name: '@laoyuehanni/dsh-git-worktree' }])
   })
 
+  it('rejects engines.dsh below the 0.3.0-rc.1 minimum window', () => {
+    const root = makeFixture({
+      pkg: {
+        engines: { node: '>=22.19', dsh: '>=0.2.0-rc.1' },
+        peerDependencies: {
+          '@deepseek-ai/cordis': '^4.0.4',
+          '@deepseek-ai/dsh-host-webserver': '>=0.2.0-rc.1 || >=0.3.0-rc.1 || >=0.4.0-alpha.1',
+          '@deepseek-ai/dsh-settings': '>=0.2.0-rc.1 || >=0.3.0-rc.1 || >=0.4.0-alpha.1',
+          '@deepseek-ai/schemastery': '^3.18.4',
+        },
+      },
+    })
+    const result = checkCompat(root, { skipDecisionCheck: true })
+    expect(result.ok).toBe(false)
+    expect(result.errors.some((e) => e.includes('低于当前受支持下限'))).toBe(true)
+  })
+
   it('detects engines.dsh and host peerDependencies mismatch', () => {
     const root = makeFixture({
       pkg: {
-        engines: { node: '>=22.19', dsh: '>=0.3.0-rc.1' },
+        engines: { node: '>=22.19', dsh: '>=0.4.0-alpha.1' },
       },
     })
     const result = checkCompat(root, { skipDecisionCheck: true })
@@ -155,8 +172,8 @@ describe('check-compat', () => {
       pkg: {
         peerDependencies: {
           '@deepseek-ai/cordis': '^4.0.4',
-          '@deepseek-ai/dsh-host-webserver': '>=0.2.0-rc.1 || >=0.3.0-rc.1 || >=0.4.0-alpha.1',
-          '@deepseek-ai/dsh-settings': '>=0.2.0-rc.1 || >=0.3.0-rc.1',
+          '@deepseek-ai/dsh-host-webserver': '>=0.3.0-rc.1 || >=0.4.0-alpha.1',
+          '@deepseek-ai/dsh-settings': '>=0.3.0-rc.1',
           '@deepseek-ai/schemastery': '^3.18.4',
         },
       },

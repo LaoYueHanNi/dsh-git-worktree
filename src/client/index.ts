@@ -50,7 +50,6 @@ import { CONTEXT_MENU_ICON_KEYS, registerNativeContextMenus, type ContextMenusLi
 import { DeferredWorktreeDock, notifyDeferredWorktreeState } from './DeferredWorktreeDock.tsx'
 import { ForgeCardCheckoutButton, ForgeDiffToolbarCheckoutButton } from './ForgeIntegration.tsx'
 import { GitWorktreeCard } from './GitWorktreeCard.tsx'
-import { LegacySessionMenuItem } from './LegacySessionMenuItem.tsx'
 import { SidebarWorktreeHover, SidebarWorktreeTrailing } from './SidebarWorktreeBadge.tsx'
 import { WorktreeActionHost } from './WorktreeActionHost.tsx'
 import type { WorktreeManagerFace } from './WorktreeManagerModal.tsx'
@@ -77,13 +76,13 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'git-worktree': GitWorktreeKey
   }
   interface SlotMap {
-    /** Application-level overlay slot owned by ui-layout (DSH >= 0.2.0-rc.1). */
+    /** Application-level overlay slot owned by ui-layout. */
     'shell.overlay': { kind: 'list'; scope: 'root' }
     /** New-session top-right hero options owned by ui-conversation (`forge-panel.worktree` sits here at priority 0). */
     'conversation.hero.options': { kind: 'list'; scope: 'session' }
-    /** Context-menu icon renderer keyed by action icon key (DSH >= 0.2.2-rc.5). */
+    /** Context-menu icon renderer keyed by action icon key. */
     'contextMenu.icon': { kind: 'keyed'; scope: 'root'; inline: true; owner: { icon: { readonly key: string; readonly src?: string } } }
-    /** Non-interactive icons after the session row's time label (DSH >= 0.2.2-rc.5). */
+    /** Non-interactive icons after the session row's time label. */
     'sidebar.session.row.trailing': { kind: 'list'; scope: 'root'; inline: true; owner: { readonly sessionId: SessionId } }
     /** Optional action buttons on Forge change-request cards (`client-ui-forge`). */
     'forge.change-request.card.actions': {
@@ -124,7 +123,7 @@ const resolveWorktreeUiCancelWorktree = (remote: unknown): ForgePanelCancelWorkt
 
 /**
  * Null renderer used to shadow official worktree hero toggles
- * (`forge-panel.worktree` on DSH 0.2.x/0.3.x and `worktree-ui.option` on
+ * (`forge-panel.worktree` on DSH 0.3.x and `worktree-ui.option` on
  * DSH 0.4.0+) at higher precedence (priority -10). While mounted on a blank
  * session, it also cancels any leftover official worktree request that may
  * have been persisted on that reused blank session before this plugin hid the
@@ -143,7 +142,7 @@ function HiddenOfficialWorktreeEntry(props?: {
   return null
 }
 
-/** Official worktree toggle slot entry ids across DSH 0.2.x/0.3.x and 0.4.0+. */
+/** Official worktree toggle slot entry ids across DSH 0.3.x and 0.4.0+. */
 const OFFICIAL_WORKTREE_SLOT_IDS = ['forge-panel.worktree', 'worktree-ui.option'] as const
 
 /** Dictionary namespace owned by this plugin. */
@@ -162,7 +161,7 @@ const GIT_WORKTREE_NS = 'git-worktree'
  */
 const PLUGIN_PACKAGE = '@laoyuehanni/dsh-git-worktree'
 
-/** Minimal SyncedConfig reference face (DSH 0.2.2+ @deepseek-ai/dsh-client-config). */
+/** Minimal SyncedConfig reference face (@deepseek-ai/dsh-client-config). */
 export interface SyncedConfigRefLike<T = unknown> {
   get(): T
   subscribe(listener: () => void): () => void
@@ -170,8 +169,7 @@ export interface SyncedConfigRefLike<T = unknown> {
 
 /**
  * Minimal SyncedConfig map passed as the second argument of `apply(ctx, config)`
- * on hosts that project Host `.volatile()` fields to the browser. Absent
- * (`undefined`) on older hosts, where `configForms` remains the fallback read source.
+ * projecting Host `.volatile()` fields to the browser.
  */
 export interface SyncedConfigLike {
   readonly openGraphByDefault?: SyncedConfigRefLike<boolean | undefined>
@@ -221,17 +219,9 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   const hideOfficialRef = hasSyncedRef(config?.hideOfficialWorktreeEntry) ? config.hideOfficialWorktreeEntry : undefined
   const switchSessionDirRef = hasSyncedRef(config?.switchSessionDirectory) ? config.switchSessionDirectory : undefined
 
-  const readHideOfficialEntry = (): boolean => {
-    if (hideOfficialRef !== undefined) return hideOfficialRef.get() ?? true
-    const section = groupingForm.getSnapshot()
-    return section.status === 'ready' ? (section.value?.hideOfficialWorktreeEntry ?? true) : true
-  }
+  const readHideOfficialEntry = (): boolean => hideOfficialRef?.get() ?? true
 
-  const readSwitchSessionDirectory = (): boolean => {
-    if (switchSessionDirRef !== undefined) return switchSessionDirRef.get() === true
-    const section = groupingForm.getSnapshot()
-    return section.status === 'ready' && section.value?.switchSessionDirectory === true
-  }
+  const readSwitchSessionDirectory = (): boolean => switchSessionDirRef?.get() === true
 
   const gitCache = createWorkspaceGitCache()
   const armedDeferredSessions = new Set<string>()
@@ -271,7 +261,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   }
 
   // Optional bridges to official worktree/forge remotes:
-  // - `remote.forgePanel` (`cancelWorktree` on 0.2.x/0.3.x, `track` on 0.2.x~0.4.0+)
+  // - `remote.forgePanel` (`cancelWorktree` on 0.3.x, `track` on 0.3.x/0.4.0+)
   // - `remote:worktreeUi` (`cancelWorktree` on 0.4.0+ after client-ui-worktree split)
   // Using strict Cordis `ctx.inject` so hosts without `forge-bundle` stay unaffected.
   let forgePanelCancelWorktree: ForgePanelCancelWorktreeFn | undefined
@@ -802,28 +792,16 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       gitCache.invalidate(path)
     },
     onWorktreeRemoved: (path) => { gitCache.invalidate(path) },
-    openGraphByDefault: () => {
-      if (openGraphRef !== undefined) return openGraphRef.get() === true
-      const section = groupingForm.getSnapshot()
-      return section.status === 'ready' && section.value?.openGraphByDefault === true
-    },
+    openGraphByDefault: () => openGraphRef?.get() === true,
     // The lazy auto-prune, fired by the chip after a creation fully lands.
-    // Everything here is a browser-side fact: the switches ride SyncedConfig
-    // on 0.2.2+ hosts (falling back to the settings scope on older hosts), the
-    // cap counts valid scan entries only (orphans never count and never go),
+    // Everything here is a browser-side fact: the switches ride SyncedConfig,
+    // the cap counts valid scan entries only (orphans never count and never go),
     // and activity/running/archive ownership resolves across both standalone
     // workspaces and shared-workspace sessions via effective workingDirectory.
     pruneWorktrees: async (createdPath) => {
-      const section = (autoPruneRef === undefined || keepWorktreesRef === undefined)
-        ? groupingForm.getSnapshot()
-        : undefined
-      const autoPrune = autoPruneRef !== undefined
-        ? autoPruneRef.get() === true
-        : (section !== undefined && section.status === 'ready' && (section.value?.autoPruneWorktrees ?? false) === true)
+      const autoPrune = autoPruneRef?.get() === true
       if (!autoPrune) return undefined
-      const keep = keepWorktreesRef !== undefined
-        ? (keepWorktreesRef.get() ?? 30)
-        : (section?.status === 'ready' ? (section.value?.keepWorktrees ?? 30) : 30)
+      const keep = keepWorktreesRef?.get() ?? 30
       const workspaces = ctx.workspaces.list.getSnapshot()
       const scan = await requestWorktreesAll(allWorkspacePaths())
       if (!scan.ok) return undefined
@@ -965,7 +943,7 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   }, DeferredWorktreeDock))
 
   // Shadow official top-right worktree toggles (`forge-panel.worktree` on
-  // 0.2.x/0.3.x and `worktree-ui.option` on 0.4.0+) in blank sessions when
+  // 0.3.x and `worktree-ui.option` on 0.4.0+) in blank sessions when
   // `hideOfficialWorktreeEntry` is enabled (default true); dynamically releases
   // the override when the user turns the switch off in plugin settings.
   let pluginDisposed = false
@@ -992,10 +970,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
   }
   syncOfficialEntryOverride()
   const unsubHideOfficialSynced = hideOfficialRef?.subscribe(syncOfficialEntryOverride)
-  const unsubHideOfficialForm = groupingForm.subscribe(syncOfficialEntryOverride)
   ctx.effect(() => () => {
     unsubHideOfficialSynced?.()
-    unsubHideOfficialForm()
     officialEntryDisposer?.()
     officialEntryDisposer = undefined
   }, 'git-worktree: official worktree entry override lifecycle')
@@ -1174,16 +1150,12 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     },
   }, WorktreeActionHost))
 
-  // Native sidebar decorations for linked worktree sessions (DSH 0.2.2-rc.5+):
+  // Native sidebar decorations for linked worktree sessions:
   // trailing branch badge and hover card repository/branch identity.
   // Covers both standalone worktree Workspaces and shared-workspace sessions
   // switched into a worktree (since the host exposes session-row slots rather
   // than a workspace-row trailing slot), while yielding when official
-  // `forgeWorktree` already owns the session decoration.
-  const sessionMenuInjected = () => ({
-    gitCache,
-    resolveSessionPath: resolveSessionPathFromCtx,
-  })
+  // `forgeWorktree` or `sessionWorktree` already owns the session decoration.
   const badgeInjected = () => ({
     gitCache,
     resolveSessionPath: resolveSessionPathFromCtx,
@@ -1208,28 +1180,8 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     inject: badgeInjected,
   }, SidebarWorktreeHover))
 
-  // Legacy session menu fallback for hosts without `ctx.contextMenus`. Disposed
-  // automatically while native `ctx.contextMenus` is active to prevent duplicate items.
-  let legacyMenuDisposer: (() => void) | undefined
-  const mountLegacySessionMenu = (): void => {
-    if (pluginDisposed || legacyMenuDisposer !== undefined) return
-    legacyMenuDisposer = ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
-      name: 'sidebar.workspaces.session.menu.item',
-      id: 'git-worktree-remove',
-      order: 500,
-      locale: NS,
-      inject: sessionMenuInjected,
-    }, LegacySessionMenuItem))
-  }
-  const unmountLegacySessionMenu = (): void => {
-    legacyMenuDisposer?.()
-    legacyMenuDisposer = undefined
-  }
-  mountLegacySessionMenu()
-  ctx.effect(() => unmountLegacySessionMenu, 'git-worktree: legacy session menu lifecycle')
-
-  // Optional structured context menus (`workspace`, `session`, `sessionHeader`)
-  // on hosts that provide `contextMenus` (DSH >= 0.2.2-rc.5).
+  // Structured context menus (`workspace`, `session`, `sessionHeader`)
+  // on hosts that provide `contextMenus` (DSH >= 0.3.0-rc.1).
   if (typeof ctx.inject === 'function') {
     const injectOptional = ctx.inject.bind(ctx) as (
       deps: readonly string[],
@@ -1237,7 +1189,6 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
     ) => unknown
     injectOptional(['contextMenus'], (menuCtx) => {
       if (!hasContextMenus(menuCtx)) return
-      unmountLegacySessionMenu()
       const icons = [
         [CONTEXT_MENU_ICON_KEYS.create, IconBranchOutlineRegular],
         [CONTEXT_MENU_ICON_KEYS.checkoutPr, PrCheckoutGlyph],
@@ -1263,7 +1214,6 @@ export function apply(ctx: ClientContext, config?: SyncedConfigLike): void {
       menuCtx.effect(() => () => {
         menuDisposer()
         iconDisposer()
-        mountLegacySessionMenu()
       }, 'git-worktree: native context menus')
     })
   }

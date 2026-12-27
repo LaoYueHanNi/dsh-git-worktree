@@ -11,15 +11,18 @@ Status: implemented
 
 ## Decision
 
-1. **客户端构建产物支持 `meta.stylesheets` 并在旧宿主下于 `ctx.effect` 中管理 fallback 样式**（[tsdown.config.ts](../../../tsdown.config.ts)）：
-   - `cssModulesInline` 改为收集编译后的 `{ path, tagId, css }`，模块本身只导出 `classMap`（保留 `moduleSideEffects: 'no-treeshake'`）；
-   - 通过 `outputOptions.footer(chunk)` 按 `chunk.modules` 输出标准 `meta().stylesheets`；若宿主未调用 `meta()`（旧宿主），则在包装后的 `apply(ctx, config)` 中通过 `ctx.effect` 挂载 `<style data-plugin-css>` 并在 disposer 中全部移除；若宿主后调用 `meta()`，立即清理已挂载的 fallback `<style>`；同时透传 `apply(ctx, config)` 的 `config` 参数。
-2. **客户端 `apply(ctx, config?)` 优先消费 `SyncedConfig`，缺失时回退 `configForms`**（[src/client/index.ts](../../../src/client/index.ts)）：
+> [!NOTE]
+> 本决策中的「旧宿主 `<style data-plugin-css>` 样式兜底挂载」与「`SyncedConfig` 缺失时的 `configForms` 只读回退读取」已于 2026-12-27 由 [DR: 废弃 DSH 0.2.x 运行时支持并升级至 DSH 0.4.0-rc.1 基线](./2026-12-27-drop-dsh-0-2-and-upgrade-0-4-rc-1.md) 取代。当前实现仅保留 `meta().stylesheets` 与 `SyncedConfig` 主路径。
+
+1. **客户端构建产物支持 `meta.stylesheets` 协议**（[tsdown.config.ts](../../../tsdown.config.ts)）：
+   - `cssModulesInline` 收集编译后的 `{ path, tagId, css }`，模块本身只导出 `classMap`（保留 `moduleSideEffects: 'no-treeshake'`）；
+   - 通过 `outputOptions.footer(chunk)` 按 `chunk.modules` 输出标准 `meta().stylesheets`。
+2. **客户端 `apply(ctx, config?)` 消费 `SyncedConfig` 读取只读开关**（[src/client/index.ts](../../../src/client/index.ts)）：
    - 以结构化鸭子类型声明 `SyncedConfigRefLike` 与 `SyncedConfigLike`（不新增 npm 依赖，不在客户端导出 `Config` schema）；
-   - `openGraphByDefault`、`autoPruneWorktrees`、`keepWorktrees` 优先从 `config` 中读取，字段缺失或旧宿主未传 `config` 时无缝回退至 `groupingForm.getSnapshot()`；`GitWorktreeCard` 的表单写操作继续复用 `configForms` + `describe`。
+   - `openGraphByDefault`、`autoPruneWorktrees`、`keepWorktrees`、`hideOfficialWorktreeEntry`、`switchSessionDirectory` 从 `config` 中读取与订阅；`GitWorktreeCard` 的表单写操作继续复用 `configForms` + `describe`。
 3. **测试守护**（[tests/client-apply.spec.ts](../../../tests/client-apply.spec.ts)、[tests/client-bundle-meta.spec.ts](../../../tests/client-bundle-meta.spec.ts)）：
-   - 覆盖 `SyncedConfig` 优先读取与 `configForms` 回退路径；
-   - 在纯 Node 环境下加载构建产物 `lib/client.js`，验证新宿主 `meta().stylesheets`、旧宿主 `ctx.effect` 挂载与卸载清理、以及 `apply()` 后调用 `meta()` 清理 fallback 三种场景。
+   - 覆盖 `SyncedConfig` 开关读取与缺省值行为；
+   - 在纯 Node 环境下加载构建产物 `lib/client.js`，验证 `meta().stylesheets` 协议契约。
 
 ## Alternatives considered
 

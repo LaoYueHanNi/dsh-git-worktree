@@ -387,7 +387,9 @@ describe('adoptWorktree draft carry across standalone and session-directory mode
       effect: () => {},
     }
 
-    apply(ctx as never)
+    apply(ctx as never, {
+      switchSessionDirectory: { get: () => switchSessionDirectory, subscribe: () => () => {} },
+    })
     const runUseEffect = (effect: () => (() => void) | void, deps?: readonly unknown[]) => {
     const idx = cursor++
     const prev = entries[idx]
