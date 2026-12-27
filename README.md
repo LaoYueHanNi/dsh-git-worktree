@@ -40,7 +40,7 @@
 
 ## Install
 
-Requires the `web` profile (`dsh web`) and **DSH >= 0.3.0-rc.1** (`0.3.x` and `0.4.x`; users on DSH `0.2.x` should stay on plugin `0.4.x`).
+Requires the `web` profile (`dsh web`) and **DSH >= 0.3.0-rc.1** (`0.3.x` and `0.4.x`; users on DSH `0.2.x` should stay on plugin `0.4.19`).
 
 ### Option 1: CLI (npm)
 

@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+## [0.4.20] - 2026-12-27
+
+### 新增功能
+
+- **多策略合并清理与冲突交接**：「合并到当前分支并清理」新增 `--ff-only`、`--no-ff` 与支持手动编辑提交说明的 `--squash` 三种策略；遇冲突自动保留现场并接入共享分栏冲突解决器，补齐 `SQUASH_MSG` 继续与中止闭环。
+- **建树体验与空仓库引导打磨**：新建工作树支持自动带入空白会话输入框草稿、基于远程或上游跟踪分支可选精准单分支 `fetch` 基线，并在空仓库（unborn `HEAD`）场景下提供两步显式确认初始空提交解锁建树。
+- **工作树总管关注度排序与提交浏览器外链**：跨仓库工作树总管新增低开销冲突/进行中态探测、按关注度优先级排序、状态筛选与运行态指示；提交图谱右键新增「在浏览器打开 Commit」（复用多平台远端解析并拦截非 HTTP(S) 与含凭据 URL）。
+- **离线兼容门禁与预构建分发**：新增 `check:compat` 离线门禁、DSH `0.3.0-rc.1 + 0.4.0-rc.1` 双版本 CI 矩阵，以及 Release 自动随附预构建 `.tgz` 与 `SHA256SUMS`。
+
+### 宿主兼容与变更
+
+- **全面适配 DSH `0.4.0-rc.1`（兼容 `0.3.x` 与 `0.4.x` 双版本）**：适配 Forge 子服务拆分（`forge:status` / `forge:viewer`）、官方 Worktree UI 拆包（双覆盖 `forge-panel.worktree` / `worktree-ui.option`、桥接 `remote:worktreeUi.cancelWorktree`、识别 `sessionWorktree` 投影），并支持 `0.4.0` Workspace Environments 多目录资源与同路径多工作区清理。
+- **废弃 DSH `0.2.x` 运行时支持（最低宿主提升至 `>= 0.3.0-rc.1`）**：移除 `0.2.x` 旧会话菜单、手动样式注入、双源配置与局部 Toast 回退层，完整保留 `~/.dsh/gitworktree` 历史目录只读与清理兼容；仍在使用 DSH `0.2.x` 的用户请停留在 `0.4.19`。
+
+### 问题修复
+
+- **修复窄分支菜单空仓库按钮折行**：为空仓库确认按钮添加不折行样式并优化双按钮宽度分配。
+- **修复 Linux Runner 实测初始化分支名假设**：为 `create-polish-real` 裸仓库测试显式指定 `-b main`。
+
 ## [0.4.19] - 2026-12-25
 
 ### 新增功能
@@ -305,6 +324,7 @@
 
 - **初始版本发布**：提供双端 Cordis 插件基础能力，在会话输入栏左下角渲染当前分支与工作树勾选分段控件；支持本地分支列表展示、原地切换分支、在空白会话勾选工作树后基于所选分支创建隔离工作树并注册为独立工作区，以及在设置页配置工作树存放根路径（含中英文界面词典）。
 
+[0.4.20]: https://github.com/LaoYueHanNi/dsh-git-worktree/compare/0.4.19...0.4.20
 [0.4.19]: https://github.com/LaoYueHanNi/dsh-git-worktree/compare/0.4.18...0.4.19
 [0.4.18]: https://github.com/LaoYueHanNi/dsh-git-worktree/compare/0.4.17...0.4.18
 [0.4.17]: https://github.com/LaoYueHanNi/dsh-git-worktree/compare/0.4.16...0.4.17
