@@ -14,6 +14,16 @@ import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 // Type-only: pulls the settings Context declaration merge (`ctx.settings`).
 import type {} from '@deepseek-ai/dsh-settings'
+import {
+  createGitWorktreeBridgeService,
+  type GitWorktreeBridgeEnsureInput,
+  type GitWorktreeBridgeEnsureResult,
+  type GitWorktreeBridgeInspectRepoResult,
+  type GitWorktreeBridgeInspectWorktreeResult,
+  type GitWorktreeBridgeRemoveInput,
+  type GitWorktreeBridgeRemoveResult,
+  type GitWorktreeBridgeService,
+} from './bridge-service.js'
 import { DeferredWorktreeCoordinator, type DeferredAgentLike } from './deferred-worktree.js'
 import { childProcessExec } from './git.js'
 import {
@@ -39,6 +49,23 @@ import { ROUTE_BRANCH, ROUTE_BRANCH_DELETE, ROUTE_BRANCH_INTEGRATE, ROUTE_BRANCH
 export const name = 'dsh-git-worktree'
 
 export const inject = []
+
+export {
+  createGitWorktreeBridgeService,
+  type GitWorktreeBridgeEnsureInput,
+  type GitWorktreeBridgeEnsureResult,
+  type GitWorktreeBridgeInspectRepoResult,
+  type GitWorktreeBridgeInspectWorktreeResult,
+  type GitWorktreeBridgeRemoveInput,
+  type GitWorktreeBridgeRemoveResult,
+  type GitWorktreeBridgeService,
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    gitWorktreeService?: GitWorktreeBridgeService
+  }
+}
 
 /** Largest accepted request body (bytes) — these payloads are a few strings. */
 const BODY_LIMIT = 64 * 1024
@@ -409,6 +436,12 @@ export function apply(ctx: Context, config: Config = {}): void {
   }
 
   const deps = (): RouteDeps => baseDeps()
+
+  // Expose headless versioned bridge service (`apiVersion: 1`) for sibling plugins
+  // such as Workspace Hub without requiring any npm dependency coupling.
+  if (typeof ctx.provide === 'function') {
+    ctx.provide('gitWorktreeService', createGitWorktreeBridgeService(deps))
+  }
 
   // In dsh 0.1.7+, the settings service projects volatile Config fields into forms.
   // We configure auto: false to inform the host that this plugin provides its own

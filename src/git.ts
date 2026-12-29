@@ -474,7 +474,7 @@ async function listBranches(exec: Exec, repoRoot: string): Promise<BranchEntry[]
 }
 
 /** Parse `git worktree list --porcelain` into entries, main first. */
-async function listWorktrees(exec: Exec, repoRoot: string): Promise<WorktreeEntry[]> {
+export async function listWorktrees(exec: Exec, repoRoot: string): Promise<WorktreeEntry[]> {
   const out = await git(exec, repoRoot, ['worktree', 'list', '--porcelain'])
   const entries: WorktreeEntry[] = []
   let path: string | undefined
